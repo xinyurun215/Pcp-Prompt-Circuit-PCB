@@ -1,0 +1,22 @@
+{
+  "hold": {
+    "goal": "按住按钮时灯亮，松开按钮时灯灭。",
+    "supplements": {"visibility": "如果可行，希望从正面能看见指示灯。"}
+  },
+  "toggle": {
+    "goal": "按一下按钮灯亮，再按一下灯灭；两次按下之间松开按钮时，灯保持原状态。",
+    "supplements": {"startup": "上电后，在第一次按下前，灯必须灭。"}
+  },
+  "missing": {
+    "goal": "按住按钮时灯亮，松开按钮后延时熄灭。",
+    "supplements": {}
+  },
+  "conflict": {
+    "goal": "按住按钮时灯亮，松开按钮时灯灭。",
+    "supplements": {"release": "同一个按钮在同一工作模式下，松开后灯必须保持亮。"}
+  },
+  "inference": {
+    "goal": "按一下灯亮，再按一下灯灭。",
+    "supplements": {}
+  }
+}
