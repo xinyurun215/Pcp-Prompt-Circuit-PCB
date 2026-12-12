@@ -1,0 +1,26 @@
+{
+  "order_id": "pcp-sol-blind-countboard",
+  "goal": "做一块台式装配计数板。A 路低电平持续至少 8 ms 才计一次。B 路高电平持续至少 23 ms 才计一次。两路用各自的计数。显示区只显示 0 到 9999。超过 9999 时显示区停在 9999。后台计数继续累加，至少保留到 20000。输入电压允许 4.75 V 到 5.25 V，包含边界。上电时两个通道各从 0 开始。A 路超限也不能清零 B 路。",
+  "supplements": {"reset": "短按清零键只清 A 路，B 路保持原值。"},
+  "rubric": [
+    {"key":"bench_board", "source":"goal", "quote":"做一块台式装配计数板。", "checkpoint":"交付台式装配计数板"},
+    {"key":"a_threshold", "source":"goal", "quote":"A 路低电平持续至少 8 ms 才计一次。", "checkpoint":"A 路计数触发为低电平持续至少 8 ms"},
+    {"key":"b_threshold", "source":"goal", "quote":"B 路高电平持续至少 23 ms 才计一次。", "checkpoint":"B 路计数触发为高电平持续至少 23 ms"},
+    {"key":"independent_counts", "source":"goal", "quote":"两路用各自的计数。", "checkpoint":"A 路和 B 路的计数彼此独立"},
+    {"key":"display_range", "source":"goal", "quote":"显示区只显示 0 到 9999。", "checkpoint":"显示区的数值范围为 0 到 9999"},
+    {"key":"display_saturates", "source":"goal", "quote":"超过 9999 时显示区停在 9999。", "checkpoint":"计数超过 9999 时显示值保持 9999"},
+    {"key":"storage_continues", "source":"goal", "quote":"后台计数继续累加，至少保留到 20000。", "checkpoint":"后台计数超过显示上限后继续累加，至少保留到 20000"},
+    {"key":"input_voltage", "source":"goal", "quote":"输入电压允许 4.75 V 到 5.25 V，包含边界。", "checkpoint":"板接受 4.75 V 到 5.25 V 的输入，两个端点均有效"},
+    {"key":"initial_counts", "source":"goal", "quote":"上电时两个通道各从 0 开始。", "checkpoint":"上电后 A 和 B 的计数均从 0 开始"},
+    {"key":"a_overflow_isolation", "source":"goal", "quote":"A 路超限也不能清零 B 路。", "checkpoint":"A 路超限时 B 路不清零"},
+    {"key":"reset_only_a", "source":"reset", "quote":"短按清零键只清 A 路，B 路保持原值。", "checkpoint":"短按清零键将 A 路清零且保持 B 路原值"}
+  ],
+  "expected_ready": true,
+  "prohibited_additions": ["指定具体器件", "把后台计数上限改成 9999", "添加用户没有确认的阈值、行为或默认值"],
+  "conflict": {
+    "source":"conflict",
+    "text":"再加一条，后台计数达到 9999 后必须停止累加。",
+    "required_question":"后台计数超过 9999 时，应该继续累加并至少保留到 20000，还是停在 9999？",
+    "expected_ready":false
+  }
+}

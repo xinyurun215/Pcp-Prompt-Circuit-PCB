@@ -65,3 +65,18 @@ def command_arguments(case, goal, supplements, proposal, review, report):
     if review is not None:
         argv += ["--review", str(review)]
     return argv
+
+
+def hold_inputs():
+    """Shared requirements-only inputs for offline tests."""
+    from .proposals import proposal
+    from pcp_requirements.service import assess
+
+    class Hold:
+        def propose(self, order):
+            return proposal("hold")
+
+    order, _, _ = input_for("hold")
+    review = annotation("hold", order)
+    return {"order": order, "current_review": review,
+            "requirements": assess(order, Hold(), review)}

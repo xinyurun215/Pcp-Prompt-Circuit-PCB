@@ -1,0 +1,114 @@
+import unittest
+from unittest.mock import Mock
+
+from examples.fixture_io import hold_inputs
+from order_preview import preview
+
+
+class PreviewTests(unittest.TestCase):
+    def setUp(self):
+        self.report = hold_inputs()["requirements"]
+        self.report["validation"]["semantic"] = dict(status="unreviewed", findings=[])
+        self.report["handoff"] = dict(ready=False, blockers=["semantic_unreviewed"])
+        self.review = dict(checked=["press_on","release_off","front_visible"], findings=[])
+        self.decisions = []
+        self.links = []
+        self.a = dict(id="a",io="output",kind="hardware",description="a",requirements=["press_on"],dependencies=[])
+        self.b = dict(id="b",kind="hardware",description="b",requirements=["front_visible"],dependencies=[])
+        self.c = dict(id="c",kind="integration",description="c",requirements=["release_off"],
+                      dependencies=[dict(module="a",status="confirmed",basis="needs a")])
+
+    def check(self, calls=2):
+        producer = Mock()
+        mods=[self.c,self.b,self.a]
+        resources=[dict(provider="external", consumer=m["id"], kind="power", basis="input")
+                   for m in mods if m["kind"]=="hardware"]
+        if self.b["kind"]=="firmware":
+            self.a["platform"]="integrated platform"
+            resources.append(dict(provider="a",consumer="b",kind="runtime",basis="integrated platform"))
+        producer.request_json.side_effect=[self.review,dict(modules=mods,resources=resources,
+            decisions=self.decisions,links=self.links),{}]
+        draft = preview(self.report,producer,lambda _:None)
+        self.assertEqual(producer.request_json.call_count,calls)
+        self.assertFalse(self.report["handoff"]["ready"])
+        self.assertNotIn("batches",draft)
+        return draft
+
+    def test_parallel(self):
+        self.assertEqual(self.check()["draft_batches"],[["a","b"],["c"]])
+
+    def test_cycle(self):
+        self.a["dependencies"]=[dict(module="c",status="confirmed",basis="needs c")]
+        self.assertEqual(self.check()["blockers"][0]["code"],"dependency_cycle")
+
+    def test_unresolved(self):
+        self.c["dependencies"][0]["status"]="unresolved"
+        self.assertFalse(self.check()["draft_batches"])
+
+    def test_missing(self):
+        self.c["requirements"]=["press_on"]
+        self.assertEqual(self.check()["blockers"][0]["code"],"uncovered_requirement")
+
+    def test_unknown_parent(self):
+        self.c["dependencies"][0]["module"]="unknown"
+        self.assertFalse(self.check()["draft_batches"])
+
+    def test_malformed_review(self):
+        self.review["checked"].pop()
+        self.assertEqual(self.check(1)["error"],"incomplete_review")
+
+    def test_review_blocks(self):
+        self.review["findings"]=["missing duration"]
+        self.assertFalse(self.check(1)["draft_batches"])
+
+    def test_clarification(self):
+        self.report["issues"]=[dict(kind="question")]
+        self.assertFalse(self.check(0)["draft_batches"])
+
+    def test_invalid_structure(self):
+        self.report["validation"]["structure"]["passed"]=False
+        self.assertFalse(self.check(0)["draft_batches"])
+
+    def test_signal_does_not_order(self):
+        self.b["kind"]="firmware"
+        self.links.append(dict(source="b",target="a",kind="signal",basis="PWM"))
+        self.links.append(dict(source="a",target="b",kind="functional",basis="feedback"))
+        self.assertEqual(self.check()["draft_batches"],[["a","b"],["c"]])
+
+    def test_disconnected_firmware(self):
+        self.b["kind"]="firmware"
+        self.assertEqual(self.check(3)["blockers"][0]["code"],"missing_hw_signal")
+
+    def test_unknown_endpoint(self):
+        self.links.append(dict(source="missing",target="a",kind="physical",basis="port"))
+        self.assertFalse(self.check()["draft_batches"])
+
+    def test_separate_default(self):
+        self.decisions.append(dict(module="a",kind="default",choice="20 ms",reason="机械触点去抖"))
+        draft=self.check()
+        self.assertEqual(draft["decisions"],self.decisions)
+        self.assertNotIn("20 ms",str(self.report))
+
+    def test_bad_decision(self):
+        self.decisions.append(dict(module="a",kind="hard",choice="20 ms",reason=""))
+        self.assertFalse(self.check()["draft_batches"])
+
+    def test_unsourced_quantity(self):
+        n=next(n for n in self.report["nodes"] if n["kind"]=="requirement")
+        n["statement"]+="消抖 20ms。"
+        self.assertIn("20ms",str(self.check(0)["findings"]))
+
+    def test_no_invented_parameters_in_module(self):
+        self.a["description"]="按钮消抖 15ms"
+        self.assertFalse(self.check()["draft_batches"])
+
+    def test_input_cannot_mask_missing_output(self):
+        self.b["kind"]="firmware"
+        self.c.update(kind="hardware",io="input")
+        self.links.extend([dict(source="c",target="b",kind="signal",basis="button"),
+                           dict(source="c",target="a",kind="physical",basis="supply")])
+        draft=self.check(3)
+        self.assertFalse(draft["draft_batches"])
+        self.assertEqual(draft["blockers"],[dict(code="io_signal_mismatch",module_id="a")])
+        self.links.append(dict(source="b",target="a",kind="signal",basis="PWM"))
+        self.assertTrue(self.check()["draft_batches"])

@@ -1,4 +1,18 @@
-# PCP 样板车间 · 需求层
+# PCP 样板车间
+
+## Windows 需求与排序工作台
+
+用安装了 Tk 和 pywin32 的 Python 3.10+ 运行 `python -B manual_deepseek.py` 或双击 `PCP.cmd`。
+首次用 `python -B manual_deepseek.py --gui` 在当前 Windows 用户下保存加密密钥。
+工作台优先读取进程变量 `PCP_DEEPSEEK_TEST_KEY`，否则读取仓库同级 PCP-local-settings 中的密文。
+启动、保存及打开工单不联网。点击提交后会向 DeepSeek 发送工单及相关候选，每次最多四次请求，
+涵盖需求生成、同模型单独复核、规划及按需局部补全。仅生成排序草案，不签发许可。
+本机工单与报告保存在 orders 中，工作台可打开旧目录的 order.json。
+纯本地验证可运行 `python -B verify_key.py` 和 `python -B verify_window.py`，界面截图另需 Pillow。
+
+[模型接入](docs/model-adapter.md) · [依赖排序](docs/planning.md)
+
+## 需求层
 
 本目录只实现从用户目标与补充材料到经过校验的需求树。当前版本止于需求树与就绪判定，不包含任务排序或 EDA 工程执行。Python 3.10+，仅用标准库。
 
@@ -27,10 +41,20 @@ python3 -B -m pcp_requirements --order-id hold \
 ## 输出契约与信任边界
 
 - 用户原话与补充材料组成带版本指纹的 `work_order`；所有来源通过稳定来源键和 Unicode 字符范围 `[start,end)` 引用原文。完整引文只能证明文本存在，语义能否支持要求由独立语义校验裁定。
-- `root_id` 与 `nodes[].parent_id` 构成一棵树；分组标签仅用于阅读，不表达要求。节点 ID 根据工单 ID 与受控节点键生成，调整分组名称或节点顺序不改变 ID。重新提议时要沿用对应节点的键，当前没有跨版本自动语义匹配。
+- `root_id` 与 `nodes[].parent_id` 构成一棵树；分组标签仅用于阅读，不表达要求。节点 ID 根据工单 ID 与受控节点键生成，调整分组名称或节点顺序不改变 ID。同版需求按完整来源证据及独立核实的行为唯一匹配，审核方可用 alternatives 提供完整等价表述。
 - 叶子区分 `hard` 和 `preference`，验收项以 `given / when / then` 记录前提、动作和可观察结果。`explicit` 表示明示，`inferred` 表示待确认推导，后者在输出标明 `pending_confirmation`。对于会影响功能或验收的未知条件，输出 `classification=unknown` 的澄清条目；硬性推导必须关联一个待确认的问题。有冲突时记录相关叶子及原话来源，调用者通过请求补充信息解决冲突，系统不自行选边。
 - `structure.py` 独立校验根、父子关系、重复、环、不可达、叶子来源、验收结构、问题/冲突链接等。结构齐全只说明报告可读；同一句真实引文可能被错误用来支持一个额外要求。
 - `review.py` 按工单版本，把候选叶子和未决项与独立标注比对，检测漏项、添加、矛盾漏报、错误的优先级、验收结论或来源。当前采用可信审核员写出的规范表达进行保守比较，不能识别任意等义改写。审核标注由调用者在提议接口之外提供，且必须绑定同一版输入。`handoff.ready` 只在有明示硬要求、结构和语义皆通过、且没有阻塞问题时成立。
-- `Producer.propose(order)` 为可注入接口。附带的 `OfflineFixture` 读取本地预制提议，生产模块不按示例或关键字分支。示例工单、手工审核标签和预制提议分别在 `examples/cases.json`、`examples/review_labels.json` 和 `examples/proposals.py`。审核标签不从候选树生成。尚未接入真实模型，没有验证自动理解任意自然语言、生成澄清问题或自动识别语义矛盾的质量。
+- `Producer.propose(order)` 为可注入接口。`OfflineFixture` 读取本地预制提议。示例工单、手工审核标签和预制提议分别在 `examples/cases.json`、`examples/review_labels.json` 和 `examples/proposals.py`。审核标签独立于候选树。
 
 运行示例后，从 `results/summary.json` 读取逐案例结论。每个案例目录也会生成原始输出、退出码、候选树和审核标注。
+
+## 用本机 Codex 运行需求层
+
+```powershell
+python -X utf8 -B -m pcp_requirements --order-id my-board --goal-file goal.txt --codex-sol --evidence my-board-evidence --out my-board-requirements.json
+```
+
+`--codex-sol` 固定请求 `gpt-6.2-sol` 和 `high` 推理强度。生成端只收到工单原文和已确认补充。语义审核先在独立会话从原文提取条件，再在另一会话进行原文与候选的双向核对。审核覆盖或引用支持有缺口、模型调用失败、存在待澄清问题时，`handoff.ready` 为 `false`。审核发现的具体问题在 `validation.semantic.findings` 中读取。
+
+`--proposal candidate.json --codex-audit` 可向真实审核入口注入候选树，用来单独测试门禁。实时调用要求提供一个新 `--evidence` 目录，保存阶段输入、原始输出、耗时、可获得的用量及最终工单结果。离线回归使用 `--proposal` 与 `--review`。

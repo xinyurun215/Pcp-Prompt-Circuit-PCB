@@ -1,18 +1,45 @@
 """Coordinate preparation, independent checks, and the requirements handoff gate."""
 from copy import deepcopy
 from .order import stable_id
-from .producer import Producer
+from .producer import Producer, ProducerUnavailable
 from . import review, structure
 
 
-def assess(order, producer: Producer, annotation=None):
-    candidate = producer.propose(deepcopy(order))
-    errors = structure.validate(order, candidate)
+def _ask_missing(candidate, errors):
+    """Only fill omitted questions. Keep inferred requirements unconfirmed."""
+    nodes = {n["key"]: n for n in candidate["nodes"]}
+    issues = list(candidate["issues"])
+    keys = {i["key"] for i in issues} | nodes.keys()
+    number = 0
+    for error in errors:
+        node = nodes[error["at"]]
+        while f"confirm_{number}" in keys:
+            number += 1
+        key = f"confirm_{number}"
+        keys.add(key)
+        issues.append(dict(key=key, kind="question", classification="inferred",
+                           scope="function", affects=[node["key"]], sources=node["sources"],
+                           question=f"模型推测「{node['statement']}」。请确认或说明需要修改的地方。"))
+    return dict(candidate, issues=issues)
+
+
+def assess(order, producer: Producer, annotation=None, *, reviewer=None, ask_missing=False):
     result = {"schema": "pcp.requirements.v1", "work_order": order, "root_id": None,
               "nodes": [], "issues": [], "handoff": {"ready": False, "blockers": []},
-              "validation": {"structure": {"passed": not errors, "findings": errors},
+              "validation": {"structure": {"passed": False, "findings": []},
                              "semantic": {"status": "not_run", "findings": []}}}
     blockers = result["handoff"]["blockers"]
+    try:
+        candidate = producer.propose(deepcopy(order))
+    except ProducerUnavailable as exc:
+        blockers.append("producer_unavailable")
+        result["producer_error"] = str(exc)
+        return result
+    errors = structure.validate(order, candidate)
+    if ask_missing and errors and all(e["code"] == "hard_inference_requires_question" for e in errors):
+        candidate = _ask_missing(candidate, errors)
+        errors = structure.validate(order, candidate)
+    result["validation"]["structure"] = {"passed": not errors, "findings": errors}
     if errors:
         blockers.append("invalid_structure")
         return result
@@ -37,7 +64,8 @@ def assess(order, producer: Producer, annotation=None):
         identity = stable_id(order["order_id"], "I", issue["key"])
         result["issues"].append(dict(issue, id=identity, affects=[node_id(key) for key in issue["affects"]]))
         blockers.append(identity)
-    semantic = review.check(order, candidate, annotation)
+    semantic = (reviewer(deepcopy(order), deepcopy(candidate)) if reviewer is not None
+                else review.check(order, candidate, annotation))
     if semantic["status"] != "passed":
         blockers.append("semantic_" + semantic["status"])
     result["validation"]["semantic"] = semantic

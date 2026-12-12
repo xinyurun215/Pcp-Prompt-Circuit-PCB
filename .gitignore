@@ -2,3 +2,10 @@ __pycache__/
 *.py[cod]
 /results/
 /hold-requirements.json
+/orders/
+/evidence/
+/deepseek-*.json
+*.dpapi
+.env
+.env.*
+*.lnk

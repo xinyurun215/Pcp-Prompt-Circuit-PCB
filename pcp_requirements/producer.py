@@ -4,6 +4,10 @@ from pathlib import Path
 from typing import Protocol
 
 
+class ProducerUnavailable(ValueError):
+    """A required producer could not return a candidate."""
+
+
 class Producer(Protocol):
     def propose(self, order: dict) -> dict:
         """Return a candidate proposal for the exact work-order source version."""
