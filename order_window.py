@@ -10,10 +10,9 @@ from uuid import uuid4
 
 import local_key
 from queue import SimpleQueue
-from order_preview import preview, version_binding
+from order_preview import assess_desktop, preview, version_binding
 from pcp_requirements.chat_producer import ChatProducer, ChatError
 from pcp_requirements.order import work_order
-from pcp_requirements.service import assess
 
 ROOT = Path(__file__).resolve().parent / "orders"
 NAVY, TEAL, MUTED = "#172e40", "#006e62", "#486172"
@@ -42,11 +41,11 @@ def generate(order, folder, progress):
     try:
         producer = ChatProducer("https://api.deepseek.com/chat/completions",
                                 "deepseek-flash", key, 120)
-        report = assess(order, producer, ask_missing=True)
+        report, reviewed = assess_desktop(order, producer, progress)
         token = uuid4().hex
         with (folder / f"requirements-{token}.json").open("x", encoding="utf8") as f:
             json.dump(report, f, ensure_ascii=False, indent=2)
-        draft = preview(report, producer, progress)
+        draft = preview(report, producer, progress, reviewed=reviewed)
         with (folder / f"preview-{token}.json").open("x", encoding="utf8") as f:
             json.dump(draft, f, ensure_ascii=False, indent=2)
         return report, draft
@@ -115,6 +114,8 @@ def summary(report, draft=None):
             lines.append("• " + (issue.get("question") or issue["explanation"]))
         lines.append("")
     else:
+        if report["handoff"]["ready"]:
+            lines.append("需求复核通过，已可交给规划层。")
         lines.extend(plan_text(draft))
     if draft and draft.get("blockers"):
         return "\n".join(lines)

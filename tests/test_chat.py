@@ -82,6 +82,37 @@ class Chat(unittest.TestCase):
             self.assertNotIn(KEY, str(message))
         self.assertEqual(self.conn.request.call_count, 2)
 
+    def test_unique_quote_with_extra_punctuation(self):
+        doc = proposal("hold")
+        doc["nodes"][2]["sources"][0]["end"] += 1
+        self.body(response(doc))
+        producer = self.producer()
+        result = assess(self.order, producer, self.review)
+        self.assertTrue(result["handoff"]["ready"])
+        self.assertEqual(producer.info["span_corrections"], 1)
+        self.assertEqual(self.conn.request.call_count, 1)
+
+    def test_question_offset_fix_keeps_clarification_pending(self):
+        doc = proposal("hold")
+        doc["issues"] = [dict(key="action", kind="question", classification="unknown",
+                              scope="function", question="灯亮多久？", affects=["press_on"],
+                              sources=[dict(source="goal", start=0, end=8, quote="按住按钮时灯亮")])]
+        self.body(response(doc))
+        result = assess(self.order, self.producer(), ask_missing=True)
+        self.assertTrue(result["validation"]["structure"]["passed"])
+        self.assertEqual(result["issues"][0]["sources"][0]["end"], 7)
+        self.assertFalse(result["handoff"]["ready"])
+
+    def test_uncertain_citations_still_block(self):
+        for change in (dict(quote="按钮", start=1, end=4), dict(quote="不存在"), dict(source="visibility"),
+                       dict(start=False), dict(end=99), dict(start=3, end=10)):
+            with self.subTest(change=change):
+                doc = proposal("hold")
+                doc["nodes"][2]["sources"][0].update(change)
+                self.body(response(doc))
+                result = assess(self.order, self.producer(), self.review)
+                self.assertFalse(result["validation"]["structure"]["passed"])
+
     def test_metadata_separate_from_original_report(self):
         self.body(response(model="served", usage={"prompt_tokens": 31, "completion_tokens": 17}))
         info = self.cli(0)

@@ -103,6 +103,10 @@ with tempfile.TemporaryDirectory() as temp,patch.object(ui,"ROOT",Path(temp)),pa
     assert w.current==first and "多久" in w.result.get("1.0","end") and mock.call_count==5
     for f in Path(temp).rglob("requirements-*.json"):
         data=json.loads(f.read_text(encoding="utf8"))
-        assert not data['handoff']['ready'] and 'semantic_unreviewed' in data['handoff']['blockers']
+        if f.parent == first:
+            assert not data['handoff']['ready'] and 'semantic_unreviewed' in data['handoff']['blockers']
+        else:
+            assert f.parent == second and data['handoff'] == dict(ready=True, blockers=[])
+            assert data['validation']['semantic'] == dict(status="passed", findings=[])
     w.close()
-    print("PASS empty, draft, duplicate click, follow-up, versioning, reopen, unreviewed gate. Zero real requests.")
+    print("PASS empty, draft, duplicate click, follow-up, versioning, reopen, reviewed handoff. Zero real requests.")

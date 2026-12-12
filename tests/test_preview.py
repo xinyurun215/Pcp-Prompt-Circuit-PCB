@@ -102,6 +102,35 @@ class PreviewTests(unittest.TestCase):
         self.a["description"]="按钮消抖 15ms"
         self.assertFalse(self.check()["draft_batches"])
 
+    def test_shared_display_choice_needs_signal_and_shared_requirement(self):
+        self.a["description"]="各三位数码管"
+        self.b.update(kind="firmware", description="每路3位，扫描6位")
+        self.links.append(dict(source="b",target="a",kind="signal",basis="段选和位选"))
+        self.decisions.append(dict(module="b",kind="design",choice="每路3位，合计6位",reason="双路同显"))
+        self.assertEqual(self.check()["blockers"][0]["module_id"], "a")
+        self.b["requirements"].append("press_on")
+        self.assertTrue(self.check()["draft_batches"])
+        self.c["description"]="无关模块3位"
+        self.assertEqual(self.check()["blockers"],[dict(code="undeclared_parameter",module_id="c",basis="3位")])
+
+    def test_only_declared_design_values_can_appear_in_description(self):
+        self.a["description"]="扫描6位"
+        choice=dict(module="a",kind="design",choice="扫描3位",reason="备选6位")
+        self.decisions.append(choice)
+        self.assertFalse(self.check()["draft_batches"])
+        choice.update(choice="扫描6位",kind="assumption")
+        self.assertFalse(self.check()["draft_batches"])
+        choice.update(kind="design")
+        self.assertTrue(self.check()["draft_batches"])
+
+    def test_design_cannot_override_required_timing(self):
+        n=next(n for n in self.report["nodes"] if n.get("key")=="press_on")
+        n["statement"]+="满30ms"
+        n["sources"][0]["quote"]+="满30ms"
+        self.a["description"]="满35ms"
+        self.decisions.append(dict(module="a",kind="design",choice="35ms",reason="采样"))
+        self.assertEqual(self.check()["blockers"][0]["basis"],"35ms")
+
     def test_input_cannot_mask_missing_output(self):
         self.b["kind"]="firmware"
         self.c.update(kind="hardware",io="input")
