@@ -9,3 +9,6 @@ __pycache__/
 .env
 .env.*
 *.lnk
+/v2-evidence/
+/agent-runs/
+/pcp_execution/refresh.json

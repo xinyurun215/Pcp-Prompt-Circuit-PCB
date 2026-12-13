@@ -1,0 +1,451 @@
+{
+  "requirements": {
+    "schema": "pcp.requirements.v1",
+    "work_order": {
+      "order_id": "lamp",
+      "sources": {
+        "goal": {
+          "kind": "goal",
+          "text": "做一块 USB 5V 供电的光敏夜灯板，用板载白色 LED，环境光低于阈值时亮，高于阈值时灭。阈值和刚好等于阈值时的动作请先问我。"
+        },
+        "notes": {
+          "kind": "supplement",
+          "text": "阈值固定为 25 lx。等于 25 lx 时灭。"
+        }
+      },
+      "source_sha256": "5f3a29247ed7de97d9a8299d7df43649ed18e4fee7cd0e87460d0fff9de9b0fd"
+    },
+    "root_id": "R-a085bd93-0a0c-5f73-a160-6e4c70564184",
+    "nodes": [
+      {
+        "key": "above_threshold_off",
+        "kind": "requirement",
+        "statement": "环境光高于阈值时，LED 灭。",
+        "classification": "explicit",
+        "priority": "hard",
+        "sources": [
+          {
+            "source": "goal",
+            "start": 40,
+            "end": 46,
+            "quote": "高于阈值时灭"
+          }
+        ],
+        "acceptance": [
+          {
+            "given": "夜灯板由 USB 5V 供电且阈值固定为 25 lx",
+            "when": "环境光高于 25 lx",
+            "then": "板载白色 LED 灭"
+          }
+        ],
+        "id": "R-06937309-c11a-50c5-a510-00f9fe1c90c3",
+        "parent_id": "R-6f45753a-3a90-57ce-b58b-bc8edc6a096f",
+        "commitment": "stated"
+      },
+      {
+        "key": "auto_control",
+        "kind": "group",
+        "label": "环境光自动控制",
+        "id": "R-6f45753a-3a90-57ce-b58b-bc8edc6a096f",
+        "parent_id": "R-a085bd93-0a0c-5f73-a160-6e4c70564184"
+      },
+      {
+        "key": "below_threshold_on",
+        "kind": "requirement",
+        "statement": "环境光低于阈值时，LED 亮。",
+        "classification": "explicit",
+        "priority": "hard",
+        "sources": [
+          {
+            "source": "goal",
+            "start": 30,
+            "end": 39,
+            "quote": "环境光低于阈值时亮"
+          }
+        ],
+        "acceptance": [
+          {
+            "given": "夜灯板由 USB 5V 供电且阈值固定为 25 lx",
+            "when": "环境光低于 25 lx",
+            "then": "板载白色 LED 亮"
+          }
+        ],
+        "id": "R-f154ab09-d093-5355-a6cb-3c298e453156",
+        "parent_id": "R-6f45753a-3a90-57ce-b58b-bc8edc6a096f",
+        "commitment": "stated"
+      },
+      {
+        "key": "equal_threshold_off",
+        "kind": "requirement",
+        "statement": "环境光等于 25 lx 时，LED 灭。",
+        "classification": "explicit",
+        "priority": "hard",
+        "sources": [
+          {
+            "source": "notes",
+            "start": 12,
+            "end": 23,
+            "quote": "等于 25 lx 时灭"
+          }
+        ],
+        "acceptance": [
+          {
+            "given": "夜灯板由 USB 5V 供电且阈值固定为 25 lx",
+            "when": "环境光等于 25 lx",
+            "then": "板载白色 LED 灭"
+          }
+        ],
+        "id": "R-438e4c65-3426-5fc2-83e9-72fc4ba5fce0",
+        "parent_id": "R-6f45753a-3a90-57ce-b58b-bc8edc6a096f",
+        "commitment": "stated"
+      },
+      {
+        "key": "lamp",
+        "kind": "group",
+        "label": "USB 5V 光敏夜灯板",
+        "id": "R-a085bd93-0a0c-5f73-a160-6e4c70564184",
+        "parent_id": null
+      },
+      {
+        "key": "light_source",
+        "kind": "group",
+        "label": "板载光源",
+        "id": "R-8aaa43f4-43e9-5e5f-92de-bb14223e40b8",
+        "parent_id": "R-a085bd93-0a0c-5f73-a160-6e4c70564184"
+      },
+      {
+        "key": "onboard_white_led",
+        "kind": "requirement",
+        "statement": "夜灯板使用板载白色 LED 作为光源。",
+        "classification": "explicit",
+        "priority": "hard",
+        "sources": [
+          {
+            "source": "goal",
+            "start": 20,
+            "end": 29,
+            "quote": "用板载白色 LED"
+          }
+        ],
+        "acceptance": [
+          {
+            "given": "夜灯板处于可工作状态",
+            "when": "观察光源",
+            "then": "光源为板载白色 LED"
+          }
+        ],
+        "id": "R-86356484-135a-5224-a4c0-c976d60dd117",
+        "parent_id": "R-8aaa43f4-43e9-5e5f-92de-bb14223e40b8",
+        "commitment": "stated"
+      },
+      {
+        "key": "power",
+        "kind": "group",
+        "label": "供电",
+        "id": "R-eacf4b22-c41b-5ada-9c0b-151e9a48ba48",
+        "parent_id": "R-a085bd93-0a0c-5f73-a160-6e4c70564184"
+      },
+      {
+        "key": "threshold_25lx",
+        "kind": "requirement",
+        "statement": "环境光阈值固定为 25 lx。",
+        "classification": "explicit",
+        "priority": "hard",
+        "sources": [
+          {
+            "source": "notes",
+            "start": 0,
+            "end": 11,
+            "quote": "阈值固定为 25 lx"
+          }
+        ],
+        "acceptance": [
+          {
+            "given": "夜灯板已供电",
+            "when": "检查环境光阈值",
+            "then": "阈值为 25 lx"
+          }
+        ],
+        "id": "R-bbf24c81-5638-5ce7-bf71-511deee025cf",
+        "parent_id": "R-6f45753a-3a90-57ce-b58b-bc8edc6a096f",
+        "commitment": "stated"
+      },
+      {
+        "key": "usb_5v_power",
+        "kind": "requirement",
+        "statement": "夜灯板由 USB 5V 供电。",
+        "classification": "explicit",
+        "priority": "hard",
+        "sources": [
+          {
+            "source": "goal",
+            "start": 4,
+            "end": 13,
+            "quote": "USB 5V 供电"
+          }
+        ],
+        "acceptance": [
+          {
+            "given": "夜灯板接入 USB 5V 电源",
+            "when": "上电",
+            "then": "夜灯板由该 USB 5V 电源供电"
+          }
+        ],
+        "id": "R-9704ed44-6ac9-5fed-84ce-cc2aa22e1a58",
+        "parent_id": "R-eacf4b22-c41b-5ada-9c0b-151e9a48ba48",
+        "commitment": "stated"
+      }
+    ],
+    "issues": [],
+    "handoff": {
+      "ready": true,
+      "blockers": []
+    },
+    "validation": {
+      "structure": {
+        "passed": true,
+        "findings": []
+      },
+      "semantic": {
+        "status": "passed",
+        "findings": []
+      }
+    }
+  },
+  "current_review": {
+    "schema": "pcp.review.v1",
+    "order_id": "lamp",
+    "source_sha256": "5f3a29247ed7de97d9a8299d7df43649ed18e4fee7cd0e87460d0fff9de9b0fd",
+    "expected_leaves": {
+      "low": {
+        "classification": "explicit",
+        "priority": "hard",
+        "statement": "环境光低于阈值时，LED 亮。",
+        "sources": [
+          {
+            "source": "goal",
+            "start": 30,
+            "end": 39,
+            "quote": "环境光低于阈值时亮"
+          }
+        ],
+        "acceptance": [
+          {
+            "given": "夜灯板由 USB 5V 供电且阈值固定为 25 lx",
+            "when": "环境光低于 25 lx",
+            "then": "板载白色 LED 亮"
+          }
+        ]
+      },
+      "high": {
+        "classification": "explicit",
+        "priority": "hard",
+        "statement": "环境光高于阈值时，LED 灭。",
+        "sources": [
+          {
+            "source": "goal",
+            "start": 40,
+            "end": 46,
+            "quote": "高于阈值时灭"
+          }
+        ],
+        "acceptance": [
+          {
+            "given": "夜灯板由 USB 5V 供电且阈值固定为 25 lx",
+            "when": "环境光高于 25 lx",
+            "then": "板载白色 LED 灭"
+          }
+        ]
+      },
+      "eq": {
+        "classification": "explicit",
+        "priority": "hard",
+        "statement": "环境光等于 25 lx 时，LED 灭。",
+        "sources": [
+          {
+            "source": "notes",
+            "start": 12,
+            "end": 23,
+            "quote": "等于 25 lx 时灭"
+          }
+        ],
+        "acceptance": [
+          {
+            "given": "夜灯板由 USB 5V 供电且阈值固定为 25 lx",
+            "when": "环境光等于 25 lx",
+            "then": "板载白色 LED 灭"
+          }
+        ]
+      },
+      "ref": {
+        "classification": "explicit",
+        "priority": "hard",
+        "statement": "环境光阈值固定为 25 lx。",
+        "sources": [
+          {
+            "source": "notes",
+            "start": 0,
+            "end": 11,
+            "quote": "阈值固定为 25 lx"
+          }
+        ],
+        "acceptance": [
+          {
+            "given": "夜灯板已供电",
+            "when": "检查环境光阈值",
+            "then": "阈值为 25 lx"
+          }
+        ]
+      },
+      "power": {
+        "classification": "explicit",
+        "priority": "hard",
+        "statement": "夜灯板由 USB 5V 供电。",
+        "sources": [
+          {
+            "source": "goal",
+            "start": 4,
+            "end": 13,
+            "quote": "USB 5V 供电"
+          }
+        ],
+        "acceptance": [
+          {
+            "given": "夜灯板接入 USB 5V 电源",
+            "when": "上电",
+            "then": "夜灯板由该 USB 5V 电源供电"
+          }
+        ]
+      },
+      "led": {
+        "classification": "explicit",
+        "priority": "hard",
+        "statement": "夜灯板使用板载白色 LED 作为光源。",
+        "sources": [
+          {
+            "source": "goal",
+            "start": 20,
+            "end": 29,
+            "quote": "用板载白色 LED"
+          }
+        ],
+        "acceptance": [
+          {
+            "given": "夜灯板处于可工作状态",
+            "when": "观察光源",
+            "then": "光源为板载白色 LED"
+          }
+        ]
+      }
+    },
+    "expected_issues": {}
+  },
+  "candidate": {
+    "schema": "pcp.plan-candidate.v1",
+    "order_id": "lamp",
+    "source_sha256": "5f3a29247ed7de97d9a8299d7df43649ed18e4fee7cd0e87460d0fff9de9b0fd",
+    "requirements_sha256": "7a13d31ed484ed15c337a81a3138e1d9e1ac7e0517a6b0969d5b96bf6b6e2067",
+    "modules": [
+      {
+        "id": "threshold_spec",
+        "kind": "integration",
+        "description": "生成阈值规格，供电与光源仅作适用条件。 preview=4be2923213bdab59320548e7d79993991cb1eaaceeeac99351305368ab1e2e14",
+        "requirement_ids": [
+          "R-06937309-c11a-50c5-a510-00f9fe1c90c3",
+          "R-f154ab09-d093-5355-a6cb-3c298e453156",
+          "R-438e4c65-3426-5fc2-83e9-72fc4ba5fce0",
+          "R-86356484-135a-5224-a4c0-c976d60dd117",
+          "R-bbf24c81-5638-5ce7-bf71-511deee025cf",
+          "R-9704ed44-6ac9-5fed-84ce-cc2aa22e1a58"
+        ],
+        "acceptance": [
+          {
+            "given": "夜灯板由 USB 5V 供电且阈值固定为 25 lx",
+            "when": "环境光高于 25 lx",
+            "then": "板载白色 LED 灭",
+            "requirement_id": "R-06937309-c11a-50c5-a510-00f9fe1c90c3"
+          },
+          {
+            "given": "夜灯板由 USB 5V 供电且阈值固定为 25 lx",
+            "when": "环境光低于 25 lx",
+            "then": "板载白色 LED 亮",
+            "requirement_id": "R-f154ab09-d093-5355-a6cb-3c298e453156"
+          },
+          {
+            "given": "夜灯板由 USB 5V 供电且阈值固定为 25 lx",
+            "when": "环境光等于 25 lx",
+            "then": "板载白色 LED 灭",
+            "requirement_id": "R-438e4c65-3426-5fc2-83e9-72fc4ba5fce0"
+          },
+          {
+            "given": "夜灯板处于可工作状态",
+            "when": "观察光源",
+            "then": "光源为板载白色 LED",
+            "requirement_id": "R-86356484-135a-5224-a4c0-c976d60dd117"
+          },
+          {
+            "given": "夜灯板已供电",
+            "when": "检查环境光阈值",
+            "then": "阈值为 25 lx",
+            "requirement_id": "R-bbf24c81-5638-5ce7-bf71-511deee025cf"
+          },
+          {
+            "given": "夜灯板接入 USB 5V 电源",
+            "when": "上电",
+            "then": "夜灯板由该 USB 5V 电源供电",
+            "requirement_id": "R-9704ed44-6ac9-5fed-84ce-cc2aa22e1a58"
+          }
+        ],
+        "dependencies": [],
+        "provides": [],
+        "requires": []
+      },
+      {
+        "id": "boundary_check",
+        "kind": "integration",
+        "description": "读取规格，按原核对表验证亮灭。 checks=9bdb7ef70885edae593091539863f9c20d8e92b81ccb2320a4d41620b2fe60cc",
+        "requirement_ids": [
+          "R-f154ab09-d093-5355-a6cb-3c298e453156",
+          "R-06937309-c11a-50c5-a510-00f9fe1c90c3",
+          "R-438e4c65-3426-5fc2-83e9-72fc4ba5fce0",
+          "R-bbf24c81-5638-5ce7-bf71-511deee025cf"
+        ],
+        "acceptance": [
+          {
+            "given": "夜灯板由 USB 5V 供电且阈值固定为 25 lx",
+            "when": "环境光低于 25 lx",
+            "then": "板载白色 LED 亮",
+            "requirement_id": "R-f154ab09-d093-5355-a6cb-3c298e453156"
+          },
+          {
+            "given": "夜灯板由 USB 5V 供电且阈值固定为 25 lx",
+            "when": "环境光高于 25 lx",
+            "then": "板载白色 LED 灭",
+            "requirement_id": "R-06937309-c11a-50c5-a510-00f9fe1c90c3"
+          },
+          {
+            "given": "夜灯板由 USB 5V 供电且阈值固定为 25 lx",
+            "when": "环境光等于 25 lx",
+            "then": "板载白色 LED 灭",
+            "requirement_id": "R-438e4c65-3426-5fc2-83e9-72fc4ba5fce0"
+          },
+          {
+            "given": "夜灯板已供电",
+            "when": "检查环境光阈值",
+            "then": "阈值为 25 lx",
+            "requirement_id": "R-bbf24c81-5638-5ce7-bf71-511deee025cf"
+          }
+        ],
+        "dependencies": [
+          {
+            "module": "threshold_spec",
+            "status": "confirmed",
+            "basis": "读取 threshold.json"
+          }
+        ],
+        "provides": [],
+        "requires": []
+      }
+    ]
+  }
+}

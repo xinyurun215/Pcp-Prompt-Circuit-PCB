@@ -14,6 +14,28 @@
 
 [模型接入](docs/model-adapter.md) · [依赖排序](docs/planning.md)
 
+## 第三层 · 只读设计审核与 Agent 工具
+
+在仓库根目录执行。依赖清单见 [requirements-agent.txt](requirements-agent.txt)。真实调用使用本机 Windows 工作台的 DeepSeek 加密配置，每轮只允许一次工具调用，按模型实际用量计费。结果保存在忽略目录 `v2-evidence/`。
+
+```powershell
+python -B -X utf8 verify_agent.py
+python -B -X utf8 verify_v2.py
+python -B -X utf8 negative_v2.py
+```
+
+以上命令只使用离线样例。以下命令分别对指定器件执行厂家 PDF 预检和真实取证、离线复核本地记录。
+
+```powershell
+python -B -X utf8 run_v2.py --part 2N7002P Nexperia SOT23 --preflight
+python -B -X utf8 audit_v2.py
+```
+
+- `--case pending` 对两颗 Nexperia 和两颗 ST 器件开启预检，通过订货号与封装检查后才请求模型。该选项会重新检查四颗器件。只有一份目标资料时可用 `--part`。
+- `documented` 表示已从手册提取并复核引脚。带候选时返回 `pin_match` 或 `pin_mismatch`。未核实资料保留为待查，所有结果均不授权生产。手册解析限受支持的厂家及表格版式。缓存有效期 24 小时。
+- `python -m pcp_execution.agent --help` 查看已审批规划与候选的本地引脚表核对及夜灯电路计算入口。`examples/agent_pins.json` 仅用于演示，特意包含错误的 U2 脚位。测试中的审批为离线模拟，不提供实际放行权限。
+- `verify_live.py --inputs <输入目录> --design <原候选> --run <V1记录目录>` 重放历史 U2 验收。V2 的 `audit_v2.py` 支持 `--evidence <运行和缓存目录> --design <原候选>`，校验记录时需保留原候选与有效缓存。
+
 ## 需求层
 
 本目录只实现从用户目标与补充材料到经过校验的需求树。当前版本止于需求树与就绪判定，不包含任务排序或 EDA 工程执行。Python 3.10+，仅用标准库。

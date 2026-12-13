@@ -1,0 +1,4 @@
+jsonschema>=4.18
+PyMuPDF>=1.24.11
+numpy>=1.23
+pywin32; sys_platform == "win32"

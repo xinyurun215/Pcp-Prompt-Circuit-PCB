@@ -1,0 +1,376 @@
+{
+  "schema": "pcp.design.v1",
+  "parts": [
+    {
+      "ref": "J1",
+      "mpn": "105017-0001",
+      "manufacturer": "Molex",
+      "package": "Micro-USB-B SMT receptacle",
+      "value": "USB 5V only; D-/D+/ID/shield unconnected",
+      "pins": [
+        {
+          "number": "1",
+          "name": "VBUS",
+          "net": "+5V"
+        },
+        {
+          "number": "2",
+          "name": "D-",
+          "net": "NC_DM"
+        },
+        {
+          "number": "3",
+          "name": "D+",
+          "net": "NC_DP"
+        },
+        {
+          "number": "4",
+          "name": "ID",
+          "net": "NC_ID"
+        },
+        {
+          "number": "5",
+          "name": "GND",
+          "net": "GND"
+        },
+        {
+          "number": "SH",
+          "name": "SHIELD",
+          "net": "NC_SHIELD"
+        }
+      ]
+    },
+    {
+      "ref": "C1",
+      "mpn": "GRM21BR61A106KE19L",
+      "manufacturer": "Murata",
+      "package": "0805",
+      "value": "10uF 10V X5R",
+      "pins": [
+        {
+          "number": "1",
+          "name": "+",
+          "net": "+5V"
+        },
+        {
+          "number": "2",
+          "name": "-",
+          "net": "GND"
+        }
+      ]
+    },
+    {
+      "ref": "C2",
+      "mpn": "GRM188R71H104KA93D",
+      "manufacturer": "Murata",
+      "package": "0603",
+      "value": "100nF 50V X7R",
+      "pins": [
+        {
+          "number": "1",
+          "name": "+",
+          "net": "+5V"
+        },
+        {
+          "number": "2",
+          "name": "-",
+          "net": "GND"
+        }
+      ]
+    },
+    {
+      "ref": "R1",
+      "mpn": "RC0603FR-0710KL",
+      "manufacturer": "Yageo",
+      "package": "0603",
+      "value": "10k 1%",
+      "pins": [
+        {
+          "number": "1",
+          "name": "1",
+          "net": "+5V"
+        },
+        {
+          "number": "2",
+          "name": "2",
+          "net": "VREF"
+        }
+      ]
+    },
+    {
+      "ref": "R2",
+      "mpn": "RC0603FR-0710KL",
+      "manufacturer": "Yageo",
+      "package": "0603",
+      "value": "10k 1%",
+      "pins": [
+        {
+          "number": "1",
+          "name": "1",
+          "net": "VREF"
+        },
+        {
+          "number": "2",
+          "name": "2",
+          "net": "GND"
+        }
+      ]
+    },
+    {
+      "ref": "C5",
+      "mpn": "GRM188R71H104KA93D",
+      "manufacturer": "Murata",
+      "package": "0603",
+      "value": "100nF 50V X7R",
+      "pins": [
+        {
+          "number": "1",
+          "name": "+",
+          "net": "VREF"
+        },
+        {
+          "number": "2",
+          "name": "-",
+          "net": "GND"
+        }
+      ]
+    },
+    {
+      "ref": "R3",
+      "mpn": "3296W-1-203LF",
+      "manufacturer": "Bourns",
+      "package": "3296W",
+      "value": "20k multi-turn trimmer; pin3 tied to wiper",
+      "pins": [
+        {
+          "number": "1",
+          "name": "1",
+          "net": "+5V"
+        },
+        {
+          "number": "2",
+          "name": "2",
+          "net": "SENS"
+        },
+        {
+          "number": "3",
+          "name": "3",
+          "net": "SENS"
+        }
+      ]
+    },
+    {
+      "ref": "LDR1",
+      "mpn": "GL5528",
+      "manufacturer": "待核（GL5528规格书）",
+      "package": "5mm radial LDR",
+      "value": "LDR; R10 10-20k typ, dark 1M typ, gamma approx 0.8",
+      "pins": [
+        {
+          "number": "1",
+          "name": "1",
+          "net": "SENS"
+        },
+        {
+          "number": "2",
+          "name": "2",
+          "net": "GND"
+        }
+      ]
+    },
+    {
+      "ref": "C3",
+      "mpn": "GRM188R71H104KA93D",
+      "manufacturer": "Murata",
+      "package": "0603",
+      "value": "100nF 50V X7R",
+      "pins": [
+        {
+          "number": "1",
+          "name": "+",
+          "net": "SENS"
+        },
+        {
+          "number": "2",
+          "name": "-",
+          "net": "GND"
+        }
+      ]
+    },
+    {
+      "ref": "U1",
+      "mpn": "TLV333IDBVR",
+      "manufacturer": "Texas Instruments",
+      "package": "SOT-23-5",
+      "value": "Zero-drift rail-to-rail op-amp used as comparator",
+      "pins": [
+        {
+          "number": "1",
+          "name": "OUT",
+          "net": "COMP_OUT"
+        },
+        {
+          "number": "2",
+          "name": "V-",
+          "net": "GND"
+        },
+        {
+          "number": "3",
+          "name": "IN+",
+          "net": "SENS"
+        },
+        {
+          "number": "4",
+          "name": "IN-",
+          "net": "VREF"
+        },
+        {
+          "number": "5",
+          "name": "V+",
+          "net": "+5V"
+        }
+      ]
+    },
+    {
+      "ref": "C4",
+      "mpn": "GRM188R71H104KA93D",
+      "manufacturer": "Murata",
+      "package": "0603",
+      "value": "100nF 50V X7R",
+      "pins": [
+        {
+          "number": "1",
+          "name": "+",
+          "net": "+5V"
+        },
+        {
+          "number": "2",
+          "name": "-",
+          "net": "GND"
+        }
+      ]
+    },
+    {
+      "ref": "R4",
+      "mpn": "RC0603FR-07100RL",
+      "manufacturer": "Yageo",
+      "package": "0603",
+      "value": "100Ω 1%",
+      "pins": [
+        {
+          "number": "1",
+          "name": "1",
+          "net": "COMP_OUT"
+        },
+        {
+          "number": "2",
+          "name": "2",
+          "net": "Q1_G"
+        }
+      ]
+    },
+    {
+      "ref": "R5",
+      "mpn": "RC0603FR-07100KL",
+      "manufacturer": "Yageo",
+      "package": "0603",
+      "value": "100kΩ 1%",
+      "pins": [
+        {
+          "number": "1",
+          "name": "1",
+          "net": "Q1_G"
+        },
+        {
+          "number": "2",
+          "name": "2",
+          "net": "GND"
+        }
+      ]
+    },
+    {
+      "ref": "Q1",
+      "mpn": "2N7002",
+      "manufacturer": "onsemi",
+      "package": "SOT-23",
+      "value": "N-MOSFET 60V 115mA",
+      "pins": [
+        {
+          "number": "1",
+          "name": "G",
+          "net": "Q1_G"
+        },
+        {
+          "number": "2",
+          "name": "S",
+          "net": "GND"
+        },
+        {
+          "number": "3",
+          "name": "D",
+          "net": "LED_K"
+        }
+      ]
+    },
+    {
+      "ref": "R6",
+      "mpn": "RC0805FR-07220RL",
+      "manufacturer": "Yageo",
+      "package": "0805",
+      "value": "220Ω 1%",
+      "pins": [
+        {
+          "number": "1",
+          "name": "1",
+          "net": "+5V"
+        },
+        {
+          "number": "2",
+          "name": "2",
+          "net": "LED_A"
+        }
+      ]
+    },
+    {
+      "ref": "LED1",
+      "mpn": "WP7113SWC",
+      "manufacturer": "Kingbright",
+      "package": "5mm T-1 3/4 through-hole",
+      "value": "White LED",
+      "pins": [
+        {
+          "number": "1",
+          "name": "A",
+          "net": "LED_A"
+        },
+        {
+          "number": "2",
+          "name": "K",
+          "net": "LED_K"
+        }
+      ]
+    }
+  ],
+  "states": [
+    {
+      "lx": 24,
+      "led": "on"
+    },
+    {
+      "lx": 25,
+      "led": "off"
+    },
+    {
+      "lx": 26,
+      "led": "off"
+    }
+  ],
+  "calculations": [
+    {
+      "formula": "VUSB=5.00V±5%=4.75..5.25V; U1 TLV333 supply range 1.8..5.5V; Q1 gate drive from U1 output; LED from +5V."
+    },
+    {
+      "formula": "R3 from +5V to SENS; LDR1 from SENS to GND. At 25.0 lx and VUSB=5.00V set V_SENS=VREF-10mV=2.490V. R3=R_LDR25*(VUSB/V_SENS-1)."
+    }
+  ]
+}

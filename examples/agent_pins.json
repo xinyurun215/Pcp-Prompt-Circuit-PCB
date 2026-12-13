@@ -1,0 +1,82 @@
+{
+  "schema": "pcp.design.v1",
+  "parts": [
+    {
+      "ref": "U2",
+      "mpn": "TL431AIDBZR",
+      "manufacturer": "Texas Instruments",
+      "package": "SOT-23-3",
+      "value": "TL431A 2.5V reference",
+      "pins": [
+        {
+          "number": "1",
+          "name": "REF",
+          "net": "VREF"
+        },
+        {
+          "number": "2",
+          "name": "ANODE",
+          "net": "GND"
+        },
+        {
+          "number": "3",
+          "name": "CATHODE",
+          "net": "VREF"
+        }
+      ]
+    },
+    {
+      "ref": "LDR1",
+      "mpn": "GL5528",
+      "manufacturer": "待核",
+      "package": "5mm radial LDR",
+      "value": "10-20kΩ @10lx typ; 1MΩ dark typ",
+      "pins": [
+        {
+          "number": "1",
+          "name": "1",
+          "net": "SENS"
+        },
+        {
+          "number": "2",
+          "name": "2",
+          "net": "GND"
+        }
+      ]
+    },
+    {
+      "ref": "U1",
+      "mpn": "TLV333IDBVR",
+      "manufacturer": "Texas Instruments",
+      "package": "SOT-23-5",
+      "value": "zero-drift op-amp used as comparator",
+      "pins": [
+        {
+          "number": "1",
+          "name": "OUT",
+          "net": "COMP_OUT"
+        },
+        {
+          "number": "2",
+          "name": "V-",
+          "net": "GND"
+        },
+        {
+          "number": "3",
+          "name": "IN+",
+          "net": "SENS"
+        },
+        {
+          "number": "4",
+          "name": "IN-",
+          "net": "VREF"
+        },
+        {
+          "number": "5",
+          "name": "V+",
+          "net": "+5V"
+        }
+      ]
+    }
+  ]
+}
