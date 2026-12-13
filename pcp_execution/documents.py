@@ -55,7 +55,7 @@ def package_key(s):
     return re.sub(r"[\s-]", "", s.upper())
 
 
-def identify(part, pages):
+def ordering_row(part, pages):
     """Only an exact ordering row ties a package to a full part number."""
     sku = re.escape(part["mpn"])
     prefix = rf"(?<![\w.-]){sku}(?![\w.-])"
@@ -84,6 +84,12 @@ def identify(part, pages):
             hits.setdefault((package, code, count), dict(page=page, quote=match[0]))
     require(len(hits) == 1, "ambiguous_or_missing_order_code")
     (package, code, count), citation = next(iter(hits.items()))
+    return dict(**citation, package=package, code=code, count=count)
+
+
+def identify(part, pages):
+    order = ordering_row(part, pages)
+    package, count = order["package"], order["count"]
     requested = part["package"].upper().strip()
     require(
         (requested.count("-") <= 1 and package_key(requested) == package)
@@ -94,7 +100,7 @@ def identify(part, pages):
         "package_mismatch",
     )
     require(1 <= count <= 100, "unsupported_pin_count")
-    return dict(**citation, package=package, code=code, count=count)
+    return order
 
 
 def pin_rows(text, order, part):

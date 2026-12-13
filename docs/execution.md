@@ -27,3 +27,18 @@ python -B -m pcp_execution.eda_library --lcsc-id C85057 --mpn 1N4148 --manufactu
 - `ambiguous` 返回多个候选，`no_match` 表示当前查询范围内无匹配。只展示前 20 条检索结果中的有效候选。超出范围时标记 `truncated`，无法确定唯一性、缺字段或详情不一致时返回 `incomplete`，可用候选 C 编号继续查。以上状态及 `session_failed` 均退出 1，参数错误退出 2。
 - `session_failed` 包含阶段和错误原因。仅遇到库冷启动 `DOCUMENT_NOT_READY` 时最多重试两次。若打开超时且未取得会话 ID，或关闭未确认，检查客户端会话列表，避免影响其他工程。
 - 离线测试可用 `python -B -m unittest discover -s tests -p test_eda_library.py -v`。本机实测记录见 `evidence/p0-1/`，该目录按仓库约定不纳入 Git。
+
+## 厂家手册与器件库交叉核对（P0-2）
+
+用立创编号重新查询唯一库记录，然后核对预期厂家、完整订货号、封装及每个物理脚号。需要与 P0-1 相同的客户端环境和 V2 的 PyMuPDF 依赖。
+
+```powershell
+python -B -m pcp_execution.component_check --lcsc-id C81488 --manufacturer Nexperia --mpn "2N7002P,215" --package SOT-23-3 --cache evidence/p0-2 --offline
+```
+
+- 在可信宿主端从 `pcp_execution.component_check` 导入 `crosscheck_tool`，执行 `registry.register(crosscheck_tool("v2-evidence"))`。工具名为 `crosscheck_component`，模型仅可传入 `lcsc_id`、`manufacturer`、`mpn` 和 `package` 四个必填字段。任务需具备 `eda_library_read`、`discover`、`read`、`verify` 权限，联网还需 `fetch`。工具不会修改现有 V2 任务的权限。
+- 默认缓存根目录为 `v2-evidence`。厂家 PDF 沿用 V2 的 `cache/`、来源限制、文件哈希和 24 小时有效期。安世带逗号和三位订货后缀的型号额外查询厂家 OPN 表，核对完整订货号、基础型号和封装，表格快照按 SHA-256 存入 `opn/`，有效期同为 24 小时。缺表不能靠截去后缀通过。离线模式 `offline=True` 或 `--offline` 仅禁止厂家取证联网，仍实查当前嘉立创库。过期后须重新取证。
+- `matched` 表示本次四项均匹配，退出码 0。报告含库版本、器件及符号和封装标识、原始脚表、厂家网址、PDF 哈希、订货行与引脚页码、逐脚差异，以及适用时的 OPN 行和快照哈希。封装核对覆盖供应商封装名、关联封装名前缀及脚数，未验证焊盘几何或实物。
+- `mismatch` 表示有冲突，`unverified` 表示资料缺失、查询失败、未支持或缩写无法确认，均退出 1。参数错误退出 2。工具按物理脚号比较，重复、缺脚、多脚和已知脚名互换均拦截。无法唯一解释的脚名保留待核。所有结果均为 `release=false`，不授予整板放行或写入权限。
+- 本机验收使用 `evidence/p0-2/` 中的 V2 手册缓存和安世官网 OPN 表网页取证快照（`source=web_text`），另存原文行。Python 直连超时，自动下载与页面解析路径仅有模拟测试。缓存和索引由宿主管理，哈希核验无法防止整套本地证据被替换。
+- 运行 `python -B -m unittest discover -s tests -p test_component_check.py -v` 可离线验证本模块。实际输出见 `evidence/p0-2/PCP-P0-2.json`、同名截图及各场景记录。回放中的换脚仅改动响应副本。
