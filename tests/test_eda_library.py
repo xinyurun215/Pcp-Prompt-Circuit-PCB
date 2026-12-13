@@ -1,0 +1,180 @@
+import json
+import subprocess
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from pcp_execution.eda_library import LIMIT, library_tool
+from pcp_execution.registry import Registry
+
+
+def reply(value):
+    return subprocess.CompletedProcess([], 0, json.dumps(dict(ok=True, value=value)))
+
+
+def failure(code):
+    return subprocess.CompletedProcess(
+        [], 1, json.dumps(dict(ok=False, error=dict(cause=dict(code=code))))
+    )
+
+
+class LibraryTests(unittest.TestCase):
+    def setUp(self):
+        runner = patch("pcp_execution.eda_cli.subprocess.run")
+        self.run = runner.start()
+        self.addCleanup(runner.stop)
+        self.tool = library_tool()
+        self.registry = Registry(self.tool)
+        self.task = SimpleNamespace(permissions={"eda_library_read"})
+        self.query = dict(properties=dict(lcsc_id="C123"))
+        self.doctor = reply(dict(connected=True, versionMatch=True, bridgeVersion="v1"))
+        self.opened = reply(dict(sessionId="own"))
+        self.closed = reply(dict(sessionId="own", status="closed"))
+        props = {
+            "Manufacturer": "ACME",
+            "Manufacturer Part": "IC-1A",
+            "Supplier Footprint": "PKG-2",
+            "Supplier Part": "C123",
+        }
+        self.row = dict(
+            uuid="device",
+            libraryUuid="lib",
+            otherProperty=props,
+            symbol=dict(name="IC", uuid="s", libraryUuid="symbols"),
+            footprint=dict(name="PKG", uuid="f", libraryUuid="footprints"),
+        )
+        self.detail = dict(
+            uuid="device",
+            libraryUuid="lib",
+            property=dict(otherProperty=props),
+            symbol=dict(self.row["symbol"]),
+            footprint=dict(self.row["footprint"]),
+            geometry=[dict(part="A", pins=[["1", "IN"]]), dict(part="B", pins=[["2", "OUT"]])],
+        )
+
+    def invoke(self, query=None):
+        result, terminal = self.registry.invoke(
+            self.task, self.tool.name, self.query if query is None else query, []
+        )
+        self.assertIsNone(terminal)
+        return result
+
+    def lookup(self, *responses, query=None):
+        self.run.reset_mock()
+        self.run.side_effect = [self.doctor, self.opened, *responses, self.closed]
+        result = self.invoke(query)
+        calls = [c.args[0][1:] for c in self.run.call_args_list]
+        self.assertEqual(calls[1], ["open", "--headless", "true"])
+        self.assertEqual(calls[-1], ["session", "close", "--session", "own", "--destroy", "true"])
+        self.assertTrue(all(c[:3] == ["invoke", "--session", "own"] for c in calls[2:-1]))
+        self.assertTrue(all(c.kwargs["shell"] is False for c in self.run.call_args_list))
+        return result
+
+    def test_read_all_parts_and_ids(self):
+        result = self.lookup(reply([self.row]), reply(self.detail))
+        self.assertEqual(result["state"], "matched")
+        self.assertEqual(result["component"]["mpn"], "IC-1A")
+        self.assertEqual(result["component"]["footprint"]["libraryUuid"], "footprints")
+        self.assertEqual([p["number"] for p in result["pins"]], ["1", "2"])
+
+    def test_exact_c_number_and_compound_filters(self):
+        result = self.lookup(reply([self.row]), reply(self.detail), query=dict(keyword="c123"))
+        self.assertEqual(result["state"], "matched")
+        args = self.run.call_args_list[2].args[0]
+        self.assertEqual(
+            json.loads(args[args.index("--args") + 1])["properties"], {"lcsc_id": "C123"}
+        )
+        query = dict(properties=dict(mpn="IC-1A", manufacturer="acme", package="pkg-2"))
+        self.assertEqual(
+            self.lookup(reply([self.row]), reply(self.detail), query=query)["state"], "matched"
+        )
+
+    def test_permission_and_closed_inputs(self):
+        self.task.permissions = {"catalog"}
+        with self.assertRaisesRegex(ValueError, "tool_not_allowed"):
+            self.invoke()
+        self.task.permissions = {"eda_library_read"}
+        for args in [
+            {},
+            dict(keyword=" "),
+            dict(keyword="X", code="x"),
+            dict(keyword="X", **self.query),
+            dict(properties=dict(lcsc_id="--path")),
+            dict(properties=dict(mpn="X", session="other")),
+        ]:
+            with self.assertRaisesRegex(ValueError, "argument_mismatch"):
+                self.invoke(args)
+        self.run.assert_not_called()
+
+    def test_keyword_is_data(self):
+        query = dict(keyword='"); throw Error("test"); //')
+        self.assertEqual(self.lookup(reply([]), query=query)["state"], "no_match")
+        args = self.run.call_args_list[2].args[0]
+        self.assertNotIn(query["keyword"], args[args.index("--code") + 1])
+        self.assertEqual(json.loads(args[args.index("--args") + 1])["keyword"], query["keyword"])
+
+    def test_ambiguity_and_search_limit_never_pick_first(self):
+        other = dict(self.row, uuid="device2")
+        result = self.lookup(reply([self.row, other]), query=dict(keyword="IC"))
+        self.assertEqual(result["state"], "ambiguous")
+        self.assertNotIn("pins", result)
+        result = self.lookup(
+            reply(
+                [self.row]
+                + [
+                    dict(
+                        other,
+                        otherProperty=dict(other["otherProperty"], **{"Supplier Part": "C999"}),
+                    )
+                ]
+                * LIMIT
+            )
+        )
+        self.assertEqual(result["state"], "incomplete")
+        self.assertTrue(result["truncated"])
+
+    def test_fuzzy_and_ignored_filters_are_rechecked(self):
+        for query in [
+            dict(keyword="NOPE"),
+            dict(properties=dict(mpn="IC-1")),
+            dict(properties=dict(lcsc_id="C123", package="SOT-23")),
+        ]:
+            self.assertEqual(self.lookup(reply([self.row]), query=query)["state"], "no_match")
+
+    def test_missing_or_mixed_records_are_incomplete(self):
+        self.assertEqual(self.lookup(reply([{}]))["state"], "incomplete")
+        for detail in [
+            None,
+            dict(self.detail, uuid="other"),
+            dict(self.detail, geometry=[]),
+            dict(self.detail, property=dict(manufacturerId="IC-2")),
+            dict(self.detail, footprint=dict(self.row["footprint"], libraryUuid="wrong")),
+            dict(self.detail, symbol=dict(self.row["symbol"], uuid="wrong")),
+        ]:
+            result = self.lookup(reply([self.row]), reply(detail))
+            self.assertEqual(result["state"], "incomplete")
+            self.assertNotIn("pins", result)
+
+    def test_only_transient_failure_retries(self):
+        with patch("pcp_execution.eda_cli.time.sleep") as sleep:
+            cold = failure("DOCUMENT_NOT_READY")
+            self.assertEqual(self.lookup(cold, reply([]))["state"], "no_match")
+            sleep.assert_called_once()
+            self.assertEqual(self.lookup(cold, cold, cold)["state"], "session_failed")
+            self.assertEqual(self.lookup(failure("INTERNAL_ERROR"))["reason"], "INTERNAL_ERROR")
+
+    def test_session_failure_is_not_absence(self):
+        for response in [
+            FileNotFoundError(),
+            reply(dict(connected=False)),
+            reply(dict(connected=True, versionMatch=False)),
+            subprocess.CompletedProcess([], 0, "garbage"),
+        ]:
+            self.run.side_effect = [response]
+            self.assertEqual(self.invoke()["state"], "session_failed")
+        self.run.side_effect = [self.doctor, reply(dict(sessionId=""))]
+        self.assertEqual(self.invoke()["stage"], "open")
+        self.assertEqual(self.lookup(subprocess.TimeoutExpired("invoke", 60))["stage"], "search")
+        self.assertEqual(self.lookup(reply(None))["state"], "session_failed")
+        self.closed = reply(dict(sessionId="other", status="closed"))
+        self.assertEqual(self.lookup(reply([self.row]), reply(self.detail))["stage"], "close")
