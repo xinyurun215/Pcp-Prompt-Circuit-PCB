@@ -191,6 +191,7 @@ def legacy_registry(direct=False):
             clarification={},
             trip_lx=dict(type="array"),
             failed_lx=dict(type="array"),
+            dc=OBJECT,
         ),
         additionalProperties=False,
     )

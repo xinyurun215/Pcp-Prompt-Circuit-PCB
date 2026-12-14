@@ -62,3 +62,23 @@ python -B -m pcp_execution.review @inputs --evidence first-review.json --out rep
 - Python 入口 `review(..., cache=目录, evidence=上次报告["component_evidence"])` 接收记录映射。已有 `pcp_execution.agent --circuit` 可同时加 `--cache` 和 `--evidence` 指定复验来源，设计原文及证据指纹也纳入恢复校验。该 Agent 命令会调用模型，单独运行 `pcp_execution.review` 即可无模型复验。
 - 未声明 `lcsc_id` 的器件沿用原静态表逻辑。声明后不回退到静态表。未启用缓存、资料缺失、查询失败时留待核对。证据冲突、错误脚名或封装、旧版和跨位号记录会触发 `REJECT`。单件匹配不代表网络和电气条件正确。整板只返回 `HOLD` 或 `REJECT`，退出码均为 1，输入或审批门禁失败为 2。
 - 用 `python -B -m unittest discover -s tests -p test_component_evidence.py -v` 运行离线测试。本机实测见 `evidence/p0-3/`，原始取证与复验分别为 `fresh.json` 和 `recheck.json`。
+
+## 通用直流计算（P0-4）
+
+沿用上节的审批输入，给 `pcp_execution.review` 或 `pcp_execution.agent --circuit` 加 `--dc parameters.json`。不使用动态器件复验时省略 `--cache` 和 `--evidence`。Python 入口为 `review(..., dc=参数对象)` 或 `CircuitTask(project, dc=参数对象)`。已有注册工具只接受 `calculate_circuit({"target":"current_design"})`，返回检查项的最小裕量、峰值供电电流、失败工况数和报告指纹。模型不能指定参数文件、计算结果或放行状态。参数指纹纳入任务恢复校验。
+
+提供 `--dc` 时，审核在复核获批规划、读取引脚后按参数表计算，不取候选的文字公式、自报结果和状态。未提供时保留历史样板的审核和回放。两条路径都没有放行权。参数表由宿主独立提供，不能从模型回答直接复制。可运行示例见 `tests/test_dc.py` 中的 `fixture()` 和本机 `evidence/p0-4/synthetic-parameters.json`。
+
+### 参数表 pcp.dc.v1
+
+- `schema` 为 `pcp.dc.v1`，`design` 为 `pcp_requirements.order.fingerprint(设计对象)`。改名、换件、重排或改线后需重新核对并绑定。原始文件哈希另见审核报告。
+- `sources` 按来源 ID 记录 `kind` 和非空的 `condition`。假设用 `assumption`，手册用 `datasheet`，还需 HTTPS 的 `url`、正整数 `page` 和文件 `sha256`。程序检查引用和格式，未自动核实原文数值或适用条件。器件引脚证据仍走 P0-3。
+- `models` 按位号给出 `kind`、角色到物理脚号字符串的 `pins`、可选的独立悬空脚号数组 `nc`、完整 `params`。网络只从设计里的物理脚号取得。每个参数用三元组，例如 `"resistance":[220,"ohm","bench"]`。字段及单位见 `pcp_execution/dc.py` 的 `ROLES`、`UNITS`。电压相对于电源回线，电流用 A、功率用 W。变阻器的滑动端与 b 端同网，提供有效阻值。
+- `cases` 为非空工况列表。每项填写唯一的 `id` 和来源 ID `source`，有比较器时必须给布尔值 `expect_high`。可用 `overrides` 按位号和参数名覆盖三元组，逐点给出供电、传感电阻、容差或压降组合。每个工况都从基础参数重新开始。
+- 报告 `dc.inputs` 保留全部输入，`dc.rows` 记录节点电压、输入差值、驱动电平、各项裕量、功耗及问题。极性裕量按期望方向扣除失调上界，等于零或落入失调区间时不能判定状态。缺来源、错单位、旧版、浮空矩阵或不支持的拓扑返回 `unsupported`，接线冲突或工况越界列入 `errors`。保留已有器件错误，整板始终为 HOLD 或 REJECT。
+
+### 计算边界
+
+支持一个直流电源、电阻网络、直流开路电容、单个推挽比较级和一条带高侧限流电阻的 LED 支路。可选低侧 N 沟道 MOS 管，栅极直接驱动或经串阻加下拉。电阻网络用节点方程求解。栅极高电平按最小输出高电平和分压计算，驱动电流上界按满电源计算。每个工况均检查高低两态驱动及假设导通时的负载上界，不能将其视为当时实测电流。固定正向压降下，`on_A` 按给定导通电阻算，`limit_A` 按零导通电阻算。功耗和总电流按保守上界筛查。驱动不足时，导通电阻假设仍待验证。
+
+未覆盖反馈、多电源、瞬态、迟滞、温漂、全部容差组合或连续边界证明。计算工况和目标来自宿主，本轮未自动从需求或手册提取。单测命令为 `python -B -m unittest discover -s tests -p test_dc.py -v`。本机 `evidence/p0-4/` 下的 `parameters.json` 对应 P0-3 的 `design.json`，`cli.json` 为该原始文件的实际审核报告。

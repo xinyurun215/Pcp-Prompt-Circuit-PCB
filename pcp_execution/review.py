@@ -23,7 +23,7 @@ def read_evidence(path):
     return previous["component_evidence"]
 
 
-def review(data, order, report, *, cache=None, evidence=None, **inputs):
+def review(data, order, report, *, cache=None, evidence=None, dc=None, **inputs):
     verified = plan(order=order, **inputs)
     require(verified["executable"] and verified == report, "unapproved or changed plan")
     require(evidence is None or cache is not None, "component evidence requires cache")
@@ -54,8 +54,22 @@ def review(data, order, report, *, cache=None, evidence=None, **inputs):
             for p, _ in parts
             if "lcsc_id" not in p and p["mpn"] in TABLE
         }
-        modules = {m["id"] for m in verified["modules"]}
-        if not r["errors"]:
+        if dc is not None:
+            from .dc import calculate, WiringError
+
+            r["dc_sha256"] = fingerprint(dc)
+            try:
+                r["dc"] = calculate(d, parts, dc)
+            except WiringError as exc:
+                r["errors"].append(str(exc))
+            else:
+                r["errors"].extend(
+                    f"{row['id']} {issue}"
+                    for row in r["dc"]["rows"]
+                    for issue in row["issues"]
+                )
+        elif not r["errors"]:
+            modules = {m["id"] for m in verified["modules"]}
             if modules == {"threshold_spec", "boundary_check"}:
                 from .lamp import specification
                 from .lamp_review import analyze
@@ -93,6 +107,9 @@ def main():
     ):
         parser.add_argument("--" + field, type=Path, required=True)
     parser.add_argument(
+        "--dc", type=Path, help="Host-supplied pcp.dc.v1 operating points"
+    )
+    parser.add_argument(
         "--cache",
         type=Path,
         help="Enable live library checks with cached vendor sources",
@@ -112,7 +129,7 @@ def main():
             data,
             cache=cache,
             evidence=evidence,
-            **{k: read_json(p) for k, p in args.items()},
+            **{k: read_json(p) for k, p in args.items() if p is not None},
         )
         with out.open("x", encoding="utf8") as f:
             json.dump(result, f, ensure_ascii=False, indent=2, allow_nan=False)

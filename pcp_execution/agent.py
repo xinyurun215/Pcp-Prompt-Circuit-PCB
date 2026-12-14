@@ -83,12 +83,13 @@ class PinTask(RegisteredTask):
 class CircuitTask(RegisteredTask):
     """The caller supplies the design; the model cannot supply numerical results."""
 
-    def __init__(self, project, *, cache=None, evidence=None, data=None):
+    def __init__(self, project, *, cache=None, evidence=None, data=None, dc=None):
         self.inputs, self.report, self.d = project
         require(
             (cache is None) == (evidence is None), "cache and evidence must be paired"
         )
         self.cache, self.evidence, self.data = cache, evidence, data
+        self.dc = dc
         self.registry = legacy_registry()
         self.permissions = {"calculate", "record"}
         self.contract = {
@@ -101,6 +102,8 @@ class CircuitTask(RegisteredTask):
             design=fingerprint(self.d),
             catalog=fingerprint(TABLE),
         )
+        if dc is not None:
+            self.binding["dc_sha256"] = fingerprint(dc)
         if evidence is not None:
             require(
                 data is not None
@@ -134,6 +137,7 @@ class CircuitTask(RegisteredTask):
             report=self.report,
             cache=self.cache,
             evidence=self.evidence,
+            dc=self.dc,
             **self.inputs,
         )
         result = dict(
@@ -144,6 +148,19 @@ class CircuitTask(RegisteredTask):
             clarification=r["clarification"],
             report_sha256=fingerprint(r),
         )
+        if "dc" in r:
+            rows = r["dc"]["rows"]
+            result["dc"] = dict(
+                cases=len(rows),
+                failed=sum(bool(row["issues"]) for row in rows),
+                peak_supply_A=max(row["supply_A"] for row in rows),
+                minimum_margins={
+                    k: min(row["margins"][k] for row in rows)
+                    for k in rows[0]["margins"]
+                },
+                assumptions=r["dc"]["assumptions"],
+                inputs_sha256=r["dc_sha256"],
+            )
         if r.get("runs"):
             result["trip_lx"] = [x["trip_lx"] for x in r["runs"]]
             result["failed_lx"] = sorted(
@@ -162,11 +179,15 @@ if __name__ == "__main__":
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--evidence", type=Path)
+    parser.add_argument("--dc", type=Path)
     parser.add_argument(
         "--direct", action="store_true", help="Known part: skip catalog decision"
     )
     a = parser.parse_args()
     project = load_project(a.inputs, a.design)
+    if a.dc and not a.circuit:
+        parser.error("--dc requires --circuit")
+    dc = read_json(a.dc) if a.dc else None
     if a.cache or a.evidence:
         if not (a.circuit and a.cache and a.evidence):
             parser.error("component replay requires --circuit, --cache and --evidence")
@@ -177,10 +198,11 @@ if __name__ == "__main__":
             cache=a.cache,
             evidence=read_evidence(a.evidence),
             data=a.design.read_bytes(),
+            dc=dc,
         )
     else:
         task = (
-            CircuitTask(project)
+            CircuitTask(project, dc=dc)
             if a.circuit
             else PinTask(project, a.ref, direct=a.direct)
         )
