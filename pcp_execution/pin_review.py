@@ -13,12 +13,15 @@ def norm(name):
     )
 
 
-def inspect(d, r):
+def inspect(d, r, *, cache=None, evidence=None):
     require(d["schema"] == "pcp.design.v1" and d["parts"], "invalid parts")
     parts = {}
     for p in d["parts"]:
         ref = p["ref"]
-        require(ref and ref not in parts, "duplicate reference")
+        require(
+            isinstance(ref, str) and ref.strip() and ref not in parts,
+            "duplicate or invalid reference",
+        )
         pins = {}
         for a in p["pins"]:
             n = a["number"]
@@ -31,23 +34,39 @@ def inspect(d, r):
                 ref + " invalid pin",
             )
             pins[n] = a
-        parts[ref] = (p, {n: a["net"] for n, a in pins.items()})
+        parts[ref] = (p, pins)
         require(pins, ref + " missing pins")
+    dynamic = {}
+    if cache is not None:
+        from .component_evidence import verify_components
+
+        dynamic = verify_components(d["parts"], r, cache, evidence)
+    for ref, (p, pins) in parts.items():
         mpn = p["mpn"]
-        if mpn not in TABLE:
+        if "lcsc_id" in p:
+            if ref not in dynamic:
+                r["pending"].append(ref)
+                continue
+            expected_pins = dynamic[ref]
+        elif mpn in TABLE:
+            row = TABLE[mpn]
+            maker = p["manufacturer"].casefold().replace("on semiconductor", "onsemi")
+            if (
+                maker != row["manufacturer"].casefold()
+                or p["package"] != row["package"]
+            ):
+                r["errors"].append(ref + " vendor/package mismatch")
+                continue
+            expected_pins = row["pins"]
+        else:
             r["pending"].append(ref)
             continue
-        row = TABLE[mpn]
-        maker = p["manufacturer"].casefold().replace("on semiconductor", "onsemi")
-        if maker != row["manufacturer"].casefold() or p["package"] != row["package"]:
-            r["errors"].append(ref + " vendor/package mismatch")
-            continue
         defects = []
-        for n, expected in row["pins"].items():
-            actual = pins.get(n, {}).get("name", "missing")
-            if norm(expected) != norm(actual):
+        for n, expected in expected_pins.items():
+            actual = pins.get(n, {}).get("name")
+            if not isinstance(actual, str) or norm(expected) != norm(actual):
                 defects.append(f"{ref}.{n} expected {expected}, found {actual}")
-        for n in pins.keys() - row["pins"].keys():
+        for n in sorted(pins.keys() - expected_pins.keys()):
             defects.append(ref + "." + n + " outside package")
         if not defects:
             r["matched"][ref] = mpn
@@ -59,4 +78,4 @@ def inspect(d, r):
             and pins["1"]["net"] == pins["3"]["net"]
         ):
             r["errors"].append(ref + " cathode and anode shorted")
-    return list(parts.values())
+    return [(p, {n: a["net"] for n, a in pins.items()}) for p, pins in parts.values()]

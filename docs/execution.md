@@ -42,3 +42,23 @@ python -B -m pcp_execution.component_check --lcsc-id C81488 --manufacturer Nexpe
 - `mismatch` 表示有冲突，`unverified` 表示资料缺失、查询失败、未支持或缩写无法确认，均退出 1。参数错误退出 2。工具按物理脚号比较，重复、缺脚、多脚和已知脚名互换均拦截。无法唯一解释的脚名保留待核。所有结果均为 `release=false`，不授予整板放行或写入权限。
 - 本机验收使用 `evidence/p0-2/` 中的 V2 手册缓存和安世官网 OPN 表网页取证快照（`source=web_text`），另存原文行。Python 直连超时，自动下载与页面解析路径仅有模拟测试。缓存和索引由宿主管理，哈希核验无法防止整套本地证据被替换。
 - 运行 `python -B -m unittest discover -s tests -p test_component_check.py -v` 可离线验证本模块。实际输出见 `evidence/p0-2/PCP-P0-2.json`、同名截图及各场景记录。回放中的换脚仅改动响应副本。
+
+## 整板审核中的动态器件证据（P0-3）
+
+在 `pcp.design.v1` 的器件对象上填写 `lcsc_id`、`manufacturer`、`mpn`、`package`，保留 `ref` 和各脚的 `number`、`name`、`net`。宿主指定可信缓存根目录并启用只读查询。审核端先重算获批规划，再从当前设计提取参数调用 `crosscheck_component`。每次实查嘉立创库，从缓存重新核对手册与适用的订货表，最后按物理脚号核对设计中的脚名。候选自报的来源和结论不参与判定。
+
+下例假设输入文件在当前目录，嘉立创客户端已启动，厂家证据已由 P0-2 取得且有效。两次输出均须使用新文件名。
+
+```powershell
+$inputs = @('--order','order.json','--requirements','requirements.json',
+    '--candidate','candidate.json','--current-review','current_review.json',
+    '--approval','approval.json','--plan','plan.json','--design','design.json',
+    '--cache','v2-evidence')
+python -B -m pcp_execution.review @inputs --out first-review.json
+python -B -m pcp_execution.review @inputs --evidence first-review.json --out replay-review.json
+```
+
+- 首次报告的 `component_evidence` 按位号保存取证时间、工单来源、正式规划、设计原始字节及器件指纹、完整单件核对结果和记录哈希。复验要求动态位号集合相同，逐件检查绑定和 24 小时时限，并用本次独立取证结果复算记录。设计文件重新排版也会改变绑定。换版后省略 `--evidence` 重新取证。哈希不能防御可信宿主和全部本地资料同时被替换。
+- Python 入口 `review(..., cache=目录, evidence=上次报告["component_evidence"])` 接收记录映射。已有 `pcp_execution.agent --circuit` 可同时加 `--cache` 和 `--evidence` 指定复验来源，设计原文及证据指纹也纳入恢复校验。该 Agent 命令会调用模型，单独运行 `pcp_execution.review` 即可无模型复验。
+- 未声明 `lcsc_id` 的器件沿用原静态表逻辑。声明后不回退到静态表。未启用缓存、资料缺失、查询失败时留待核对。证据冲突、错误脚名或封装、旧版和跨位号记录会触发 `REJECT`。单件匹配不代表网络和电气条件正确。整板只返回 `HOLD` 或 `REJECT`，退出码均为 1，输入或审批门禁失败为 2。
+- 用 `python -B -m unittest discover -s tests -p test_component_evidence.py -v` 运行离线测试。本机实测见 `evidence/p0-3/`，原始取证与复验分别为 `fresh.json` 和 `recheck.json`。

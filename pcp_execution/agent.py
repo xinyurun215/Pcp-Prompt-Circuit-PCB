@@ -1,6 +1,7 @@
 """Evidence-scoped pin review; no writes to the candidate."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 from datetime import datetime
@@ -82,8 +83,12 @@ class PinTask(RegisteredTask):
 class CircuitTask(RegisteredTask):
     """The caller supplies the design; the model cannot supply numerical results."""
 
-    def __init__(self, project):
+    def __init__(self, project, *, cache=None, evidence=None, data=None):
         self.inputs, self.report, self.d = project
+        require(
+            (cache is None) == (evidence is None), "cache and evidence must be paired"
+        )
+        self.cache, self.evidence, self.data = cache, evidence, data
         self.registry = legacy_registry()
         self.permissions = {"calculate", "record"}
         self.contract = {
@@ -96,6 +101,16 @@ class CircuitTask(RegisteredTask):
             design=fingerprint(self.d),
             catalog=fingerprint(TABLE),
         )
+        if evidence is not None:
+            require(
+                data is not None
+                and fingerprint(json.loads(data)) == self.binding["design"],
+                "design mismatch",
+            )
+            self.binding.update(
+                design_sha256=hashlib.sha256(data).hexdigest(),
+                evidence_sha256=fingerprint(evidence),
+            )
 
     def context(self, memory):
         ctx = dict(constraints=self.contract)
@@ -113,8 +128,12 @@ class CircuitTask(RegisteredTask):
         from .review import review
 
         r = review(
-            json.dumps(self.d, ensure_ascii=False).encode(),
+            self.data
+            if self.evidence is not None
+            else json.dumps(self.d, ensure_ascii=False).encode(),
             report=self.report,
+            cache=self.cache,
+            evidence=self.evidence,
             **self.inputs,
         )
         result = dict(
@@ -141,14 +160,30 @@ if __name__ == "__main__":
     group.add_argument("--ref")
     group.add_argument("--circuit", action="store_true")
     parser.add_argument("--resume", type=Path)
+    parser.add_argument("--cache", type=Path)
+    parser.add_argument("--evidence", type=Path)
     parser.add_argument(
         "--direct", action="store_true", help="Known part: skip catalog decision"
     )
     a = parser.parse_args()
     project = load_project(a.inputs, a.design)
-    task = (
-        CircuitTask(project) if a.circuit else PinTask(project, a.ref, direct=a.direct)
-    )
+    if a.cache or a.evidence:
+        if not (a.circuit and a.cache and a.evidence):
+            parser.error("component replay requires --circuit, --cache and --evidence")
+        from .review import read_evidence
+
+        task = CircuitTask(
+            project,
+            cache=a.cache,
+            evidence=read_evidence(a.evidence),
+            data=a.design.read_bytes(),
+        )
+    else:
+        task = (
+            CircuitTask(project)
+            if a.circuit
+            else PinTask(project, a.ref, direct=a.direct)
+        )
     dest = a.out / datetime.now().strftime("live-%Y%m%d-%H%M%S-%f")
     print(dest, flush=True)
     summary = run(task, live_client(), dest, budget=3, mode="live", resume=a.resume)

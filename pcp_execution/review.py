@@ -12,9 +12,21 @@ from pcp_planning.service import plan
 from pcp_requirements.order import fingerprint
 
 
-def review(data, order, report, **inputs):
+def read_evidence(path):
+    previous = read_json(path)
+    require(
+        isinstance(previous, dict)
+        and previous.get("schema") == "pcp.design-review.v1"
+        and isinstance(previous.get("component_evidence"), dict),
+        "invalid component evidence report",
+    )
+    return previous["component_evidence"]
+
+
+def review(data, order, report, *, cache=None, evidence=None, **inputs):
     verified = plan(order=order, **inputs)
     require(verified["executable"] and verified == report, "unapproved or changed plan")
+    require(evidence is None or cache is not None, "component evidence requires cache")
     r = dict(
         schema="pcp.design-review.v1",
         order_sha256=order["source_sha256"],
@@ -32,8 +44,16 @@ def review(data, order, report, **inputs):
             object_pairs_hook=unique_fields,
             parse_constant=reject_constant,
         )
-        parts = inspect(d, r)
-        r["sources"] = {k: TABLE[k] for k in {p["mpn"] for p, _ in parts} if k in TABLE}
+        require(
+            d.get("work_order_id", order["order_id"]) == order["order_id"],
+            "work order mismatch",
+        )
+        parts = inspect(d, r, cache=cache, evidence=evidence)
+        r["sources"] = {
+            p["mpn"]: TABLE[p["mpn"]]
+            for p, _ in parts
+            if "lcsc_id" not in p and p["mpn"] in TABLE
+        }
         modules = {m["id"] for m in verified["modules"]}
         if not r["errors"]:
             if modules == {"threshold_spec", "boundary_check"}:
@@ -72,12 +92,28 @@ def main():
         "out",
     ):
         parser.add_argument("--" + field, type=Path, required=True)
+    parser.add_argument(
+        "--cache",
+        type=Path,
+        help="Enable live library checks with cached vendor sources",
+    )
+    parser.add_argument(
+        "--evidence", type=Path, help="Recheck component records from a previous review"
+    )
     args = vars(parser.parse_args())
     out = args.pop("out")
+    cache = args.pop("cache")
+    previous = args.pop("evidence")
     try:
         data = args.pop("design").read_bytes()
         args["report"] = args.pop("plan")
-        result = review(data, **{k: read_json(p) for k, p in args.items()})
+        evidence = read_evidence(previous) if previous else None
+        result = review(
+            data,
+            cache=cache,
+            evidence=evidence,
+            **{k: read_json(p) for k, p in args.items()},
+        )
         with out.open("x", encoding="utf8") as f:
             json.dump(result, f, ensure_ascii=False, indent=2, allow_nan=False)
         print(
