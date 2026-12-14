@@ -67,6 +67,7 @@ class Registry:
                 "pin_mismatch",
                 "documented",
                 "unverified",
+                "candidate_submitted",
             },
             "invalid_terminal",
         )

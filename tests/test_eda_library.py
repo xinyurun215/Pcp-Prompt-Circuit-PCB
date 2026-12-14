@@ -1,10 +1,13 @@
 import json
 import subprocess
 import unittest
+from tempfile import TemporaryDirectory
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from pcp_execution.eda_library import LIMIT, library_tool
+from pcp_execution.eda_cli import CliError, local_editor
 from pcp_execution.registry import Registry
 
 
@@ -20,6 +23,9 @@ def failure(code):
 
 class LibraryTests(unittest.TestCase):
     def setUp(self):
+        profile = patch("pcp_execution.eda_cli.configured_profile",return_value=None)
+        profile.start()
+        self.addCleanup(profile.stop)
         runner = patch("pcp_execution.eda_cli.subprocess.run")
         self.run = runner.start()
         self.addCleanup(runner.stop)
@@ -51,6 +57,52 @@ class LibraryTests(unittest.TestCase):
             footprint=dict(self.row["footprint"]),
             geometry=[dict(part="A", pins=[["1", "IN"]]), dict(part="B", pins=[["2", "OUT"]])],
         )
+
+    def test_missing_redirect_never_starts_installed_editor(self):
+        with TemporaryDirectory() as tmp, self.assertRaisesRegex(CliError,"missing_local_editor"):
+            with local_editor(tmp):
+                self.fail("unavailable profile was used")
+        self.run.assert_not_called()
+
+    def test_no_switch_or_stop_on_existing_owner(self):
+        with patch("pcp_execution.eda_cli.EdaCli._check_profile"), TemporaryDirectory() as tmp:
+            self.run.side_effect = [self.doctor,reply(dict(mode="OFFLINE"))]
+            with self.assertRaisesRegex(CliError,"existing_client_not_half_offline"):
+                with local_editor(tmp):
+                    self.fail("unexpected mode")
+        self.assertEqual([c.args[0][1:] for c in self.run.call_args_list],
+                         [["doctor"],["mode","query"]])
+
+    def test_own_empty_service_restores_mode_and_preserves_new_sessions(self):
+        with (
+            TemporaryDirectory() as tmp,
+            patch("pcp_execution.eda_cli.EdaCli._check_profile"),
+            patch("pcp_execution.eda_cli.subprocess.Popen") as popen,
+            patch("pcp_execution.eda_cli.time.sleep"),
+        ):
+            popen.return_value.poll.return_value = None
+            self.run.side_effect = [reply(dict(connected=False)),self.doctor,reply(dict(mode="OFFLINE")),
+                                    reply([]),reply(dict(changed=True)),reply(dict(mode="HALF_OFFLINE")),
+                                    reply([dict(status="alive")])]
+            with local_editor(tmp) as cli:
+                self.assertEqual(Path(cli.env["TEMP"]),Path(tmp).resolve()/"editor-profile/temp")
+        commands = [c.args[0][1:] for c in self.run.call_args_list]
+        self.assertIn(["mode","switch","--target","half_offline"],commands)
+        self.assertNotIn(["stop"],commands)
+
+    def test_profile_permission_denied_stops_before_client(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)/"client"
+            app = root/"resources/app"
+            app.mkdir(parents=True)
+            (root/"lceda-pro.exe").touch()
+            (app/"paths.cjs").touch()
+            (app/"package.json").write_text('{"main":"./pcp-entry.js"}')
+            with patch("tempfile.NamedTemporaryFile", side_effect=PermissionError):
+                with self.assertRaisesRegex(CliError,"profile_unavailable"):
+                    with local_editor(tmp):
+                        self.fail("must not start")
+        self.run.assert_not_called()
 
     def invoke(self, query=None):
         result, terminal = self.registry.invoke(

@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 from uuid import uuid4
 
@@ -45,6 +45,9 @@ def generate(order, folder, progress):
         token = uuid4().hex
         with (folder / f"requirements-{token}.json").open("x", encoding="utf8") as f:
             json.dump(report, f, ensure_ascii=False, indent=2)
+        if report["handoff"]["ready"] and "annotation" in reviewed:
+            with (folder / f"review-{token}.json").open("x", encoding="utf8") as f:
+                json.dump(reviewed["annotation"], f, ensure_ascii=False, indent=2)
         draft = preview(report, producer, progress, reviewed=reviewed)
         with (folder / f"preview-{token}.json").open("x", encoding="utf8") as f:
             json.dump(draft, f, ensure_ascii=False, indent=2)
@@ -169,11 +172,12 @@ def context_text(draft):
 
 
 class Window:
-    def __init__(self, root):
+    def __init__(self, root, *, eda_local=None):
         self.root = root
+        self.eda_local = eda_local
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.busy = False
-        root.title("PCP  ·  需求与排序")
+        root.title("PCP  ·  需求与电路设计")
         root.geometry("1000x620")
         root.minsize(850, 540)
         root.configure(bg="#eef3f5")
@@ -195,7 +199,8 @@ class Window:
         button(header, "工单目录", self.folder)
         footer = tk.Frame(root, bg="#eef3f5", padx=20, pady=16)
         footer.pack(side="bottom", fill="x")
-        self.send = button(footer, "提交并排序", self.submit, True)
+        self.design = button(footer, "审阅规划", self.review_plan, True)
+        self.send = button(footer, "提交并排序", self.submit)
         button(footer, "仅保存", self.save)
         self.status = tk.Label(footer, bg="#eef3f5", fg=TEAL, font=(FONT,10))
         self.status.pack(side="left")
@@ -228,7 +233,13 @@ class Window:
             return t
         self.goal = field(left,"你想做什么？","直接写用途、操作方式和期望效果，支持多行粘贴。")
         self.extra = field(left,"补充条件或追问回答  ·  选填","例如供电、尺寸、时序和验收条件。")
-        self.result = field(right,"需求与依赖排序","DeepSeek 最多 4 次调用，含按需补全 1 次。")
+        self.model_row = tk.Frame(left, bg="white")
+        tk.Label(self.model_row,text="设计模型",font=(FONT,10),bg="white",fg=NAVY).pack(side="left")
+        self.model = ttk.Combobox(self.model_row,state="readonly",font=(FONT,10),
+                                  values=("DeepSeek Flash", "Codex · ChatGPT / GPT-6.2 Sol"))
+        self.model.current(0)
+        self.model.pack(side="left",fill="x",expand=True,padx=(10,0))
+        self.result = field(right,"需求与依赖排序","拆解与排序最多 4 次调用，设计需另行批准。")
         self.new()
         for t in (self.goal,self.extra):
             t.bind("<<Modified>>", self.edited)
@@ -240,6 +251,12 @@ class Window:
                 self.result_title.config(text="上次结果（修改后需重新提交）")
 
     def show(self, text, report=None, draft=None):
+        self.report, self.draft = report, draft
+        self.approved = None
+        self.model_row.pack_forget()
+        self.model.current(0)
+        self.design.config(text="审阅规划",command=self.review_plan)
+        self.tabs[0].config(text="追问与排序")
         self.result_title.config(text="需求与依赖排序")
         self.pages = [text]
         if report and report["validation"]["structure"]["passed"]:
@@ -313,6 +330,15 @@ class Window:
                     if draft and any(draft.get(k)!=v for k,v in version_binding(order,report).items()):
                         draft = None
                     self.show(summary(report,draft),report,draft)
+            elif (self.current/"plan.json").is_file():
+                from order_design import approval_text
+                from pcp_execution.design import load_plan
+                inputs, plan, _ = load_plan(self.current)
+                if inputs["order"] != order:
+                    raise ValueError
+                self.show(approval_text(inputs,plan),inputs["requirements"])
+                self.tabs[0].config(text="已批规划")
+                self.set_approval(self.current,plan)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             self.status.config(text="无法读取工单或报告，请选择本机生成的 order.json。")
 
@@ -337,26 +363,180 @@ class Window:
         order = self.save()
         if not order:
             return
-        self.busy = True
-        for widget in [*self.buttons,self.goal,self.extra]:
-            widget.config(state="disabled")
         self.status.config(text="已保存，正在等待 DeepSeek 返回…")
         self.show("正在拆解本次工单…")
+        def done(result):
+            report, draft = result
+            self.show(summary(report,draft),report,draft)
+            self.status.config(text="报告已保存   /   版本 " + order["source_sha256"][:8] + ("   /   已排序" if draft["draft_batches"] else "   /   暂未排序"))
+        self.background(lambda progress:generate(order,self.current,progress),done)
+
+    def current_order(self):
+        notes = self.extra.get("1.0","end-1c")
+        return work_order(self.identity,self.goal.get("1.0","end-1c"),
+                          [("notes",notes)] if notes.strip() else [])
+
+    def current_plan(self):
+        from order_design import prepare
+        if self.busy or not self.current or not self.report or not self.draft:
+            raise ValueError("missing_preview")
+        return prepare(self.current,self.current_order(),self.report,self.draft)
+
+    def set_approval(self, folder, report):
+        from pcp_execution.design import BUDGET
+        self.approved = (folder,report)
+        self.model_row.pack(fill="x",pady=(0,5))
+        self.design.config(text="生成候选",command=self.start_design)
+        self.status.config(text=f"已批准 {report['candidate_sha256'][:12]}  /  生成候选最多 {BUDGET} 轮")
+
+    def review_plan(self):
+        from order_design import approval_text, save_approved
+        try:
+            inputs, report = self.current_plan()
+        except (OSError,ValueError,LookupError,TypeError,AttributeError,ChatError):
+            self.status.config(text="缺少同版完整复核或有效规划，请重新提交并排序。")
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title("核对规划与验收条件  /  仅批准生成电路候选")
+        dialog.geometry("820x640")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        body = ScrolledText(dialog,wrap="char",font=(FONT,11),fg=NAVY,padx=16,pady=12)
+        body.insert("1.0",approval_text(inputs,report))
+        body.config(state="disabled")
+        body.pack(fill="both",expand=True)
+        def approve():
+            dialog.destroy()
+            try:
+                current,_ = self.current_plan()
+                dest = save_approved(self.current,current,report)
+            except (OSError,ValueError,LookupError,TypeError,AttributeError,ChatError):
+                self.status.config(text="版本变化或保存失败，未启动设计。")
+                return
+            self.set_approval(dest,report)
+        tk.Button(dialog,text="退回",command=dialog.destroy,padx=20,pady=8).pack(side="left",padx=12,pady=10)
+        tk.Button(dialog,text="批准本版规划",command=approve,bg=TEAL,fg="white",
+                  padx=20,pady=8).pack(side="right",padx=12,pady=10)
+
+    def start_design(self):
+        from pcp_execution.design import generate as design, BUDGET, load_plan, MODELS
+        from pcp_execution.codex_design import ERRORS
+        from pcp_planning.__main__ import read_json
+        from pcp_requirements.order import fingerprint
+        if self.busy or not self.approved:
+            return
+        folder, approved = self.approved
+        try:
+            inputs, plan, _ = load_plan(folder)
+            if self.draft:
+                _, report = self.current_plan()
+                if fingerprint(report) != fingerprint(approved):
+                    raise ValueError
+            if (inputs["order"] != self.current_order() or
+                    any(plan[k] != approved[k] for k in ("candidate_sha256","requirements_sha256","review_sha256"))):
+                raise ValueError
+        except (OSError,ValueError,LookupError,TypeError,AttributeError,ChatError):
+            self.status.config(text="工单或规划已变化，请重新提交并审批。")
+            return
+        index = self.model.current()
+        if index < 0:
+            self.status.config(text="请选择设计模型。")
+            return
+        model = MODELS[index]
+        out = folder/("run-"+uuid4().hex)
+        self.status.config(text="正在生成电路候选，未授权写入工程。")
+        def work(progress):
+            from pcp_execution.eda_cli import CliError, configured_profile, local_editor
+            from contextlib import nullcontext
+            result = None
+            try:
+                profile = self.eda_local or configured_profile()
+                if profile:
+                    progress("正在连接嘉立创半离线器件库…")
+                with local_editor(profile) if profile else nullcontext() as cli:
+                    result = design(folder,out,budget=BUDGET,progress=progress,model=model,cli=cli)
+            except (CliError,OSError) as exc:
+                if isinstance(exc,OSError) and out.exists():
+                    raise
+                detail = f"{exc.stage} / {exc.reason}" if isinstance(exc,CliError) else type(exc).__name__
+                return result, detail
+            return result, None
+        def done(response):
+            result,warning = response
+            if result is None:
+                self.pages[0] = "独立嘉立创客户端连接失败，未请求设计模型。\n" + warning
+                self.switch(0)
+                self.status.config(text="请检查独立客户端目录、版本和半离线模式。")
+                return
+            ok = result["status"] == "candidate_submitted"
+            reason = ERRORS.get(result["stop_reason"],result["stop_reason"])
+            if reason == "gaierror":
+                reason = f"无法解析 DeepSeek 域名（DNS {result.get('errno', '未知')}）"
+            if reason == "eda_session_failed":
+                reason = "嘉立创器件库调用失败，请检查运行模式、网络和本轮 evidence.json。"
+            if reason == "require_single_tool":
+                reason = "本轮回复未提供唯一有效的工具动作，未执行本轮请求。"
+            if reason == "budget_exhausted":
+                reason = f"已达到本次设定的 {result['budget']} 轮上限。"
+            if result["stop_reason"] in ("codex_activity","codex_model_mismatch","codex_fallback"):
+                status_file = out / f"{result['calls']:02d}" / "codex-status.json"
+                if status_file.is_file():
+                    status = read_json(status_file)
+                    details = [t for t in status["items"] if t not in ("reasoning","agent_message")]
+                    details.extend(m for m in status["reported_models"] if m != result["model"])
+                    reason += " " + (", ".join(dict.fromkeys(details)) or "详见 codex-status.json")
+            tokens = (result["totals"] or {}).get("total_tokens", "未知")
+            lines = ["已保存电路候选，待独立审核。" if ok else "设计停止，未生成候选。",
+                     f"方案 {approved['candidate_sha256'][:12]}  /  {result['model']}",
+                     f"请求 {result['calls']} 次，响应 {result['responses']} 次，工具调用 {result['tool_calls']} 次",
+                     f"耗时 {result['wall_ms']} ms，Token {tokens}",
+                     f"停止原因  {reason}","",str(out)]
+            if result["mode"] == "fixture":
+                lines.insert(0,"模型响应回放 · 未发起模型请求")
+            if result["calls"]:
+                last = out / f"{result['calls']:02d}"
+                metrics = read_json(last/"metrics.json")
+                if metrics.get("proposed"):
+                    lines.insert(4,f"本轮提出 {metrics['proposed']} 项，选中第 {metrics['selected_index']+1} 项。")
+                if (last/"evidence.json").is_file():
+                    value = read_json(last/"evidence.json")["result"]
+                    library = value.get("library", value)
+                    if library.get("state") == "session_failed":
+                        lines.insert(-2,f"查库失败  {library['stage']} / {library['reason']}")
+            if warning:
+                lines.append("独立客户端未确认关闭：" + warning)
+            if ok:
+                d = read_json(out/"design.json")
+                lines += ["",d["rationale"],*d["assumptions"],*d["pending"]]
+                for p in d["parts"]:
+                    lines += ["", f"{p['ref']}  {p['mpn']}  {p['value']}"]
+                    lines += [f"  {a['number']}  {a['name']} → {a['net']}" for a in p["pins"]]
+            self.pages[0]="\n".join(lines)
+            self.tabs[0].config(text="设计结果")
+            self.switch(0)
+            self.result_title.config(text="电路设计  /  未放行")
+            self.status.config(text="记录已保存   /   " + out.name[:14] + "…")
+        self.background(work,done)
+
+    def background(self, job, done):
+        self.busy = True
+        self.model.config(state="disabled")
+        for widget in [*self.buttons,self.goal,self.extra]:
+            widget.config(state="disabled")
         messages = SimpleQueue()
-        future = self.pool.submit(generate,order,self.current,messages.put)
+        future = self.pool.submit(job,messages.put)
         def poll():
             while not messages.empty():
-                self.show(messages.get())
+                self.status.config(text=messages.get())
             if not future.done():
                 self.root.after(100,poll)
                 return
             self.busy = False
+            self.model.config(state="readonly")
             for widget in [*self.buttons,self.goal,self.extra]:
                 widget.config(state="normal")
             try:
-                report, draft = future.result()
-                self.show(summary(report,draft),report,draft)
-                self.status.config(text="报告已保存   /   版本 " + order["source_sha256"][:8] + ("   /   已排序" if draft["draft_batches"] else "   /   暂未排序"))
+                done(future.result())
             except Exception as exc:
                 code = str(exc) if isinstance(exc,ChatError) else type(exc).__name__
                 self.show("未获得可用报告。请检查密钥、网络或工单目录。\n\n" + code)
@@ -364,8 +544,22 @@ class Window:
         self.root.after(250, poll)
 
 
-def launch():
+def launch(path=None, *, codex=False, eda_local=None):
     root = tk.Tk()
-    Window(root)
+    window = Window(root,eda_local=eda_local)
+    if path:
+        window.open(path)
+        if codex and window.approved:
+            window.model.current(1)
     root.mainloop()
     return 0
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("order", nargs="?", type=Path)
+    parser.add_argument("--codex", action="store_true", help="Preselect Codex for an approved plan")
+    parser.add_argument("--eda-local", type=Path, help="Trusted isolated JLCEDA client and profile directory")
+    args = parser.parse_args()
+    launch(args.order, codex=args.codex, eda_local=args.eda_local)

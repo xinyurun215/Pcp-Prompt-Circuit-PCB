@@ -74,9 +74,8 @@ def invoke(executor, key):
     return "invalid"
 
 
-def execute(order, requirements, candidate, *, report, executor, checkpoint,
-            current_review=None, approval=None, resume=False, verify=None):
-    """Only pass a module ID to the injected local executor. Artifact mode also verifies files before reuse or release."""
+def execution_context(order, requirements, candidate, *, report, current_review=None, approval=None):
+    """Revalidate the live approval before either scheduling modules or designing the board."""
     checked = plan(order, requirements, candidate, current_review=current_review, approval=approval)
     result = {"schema": "pcp.execution.v1", "order_id": checked["work_order_id"],
               "status": "rejected", "blockers": checked["blockers"], "calls": [], "modules": {}}
@@ -90,7 +89,19 @@ def execute(order, requirements, candidate, *, report, executor, checkpoint,
     binding = {name: checked[name] for name in ("work_order_id", "source_sha256",
                "requirements_sha256", "review_sha256", "candidate_sha256")}
     binding.update(plan_sha256=digest, approval_sha256=fingerprint(approval))
-    result["binding"] = binding
+    result.update(binding=binding, status="ready")
+    return result
+
+
+def execute(order, requirements, candidate, *, report, executor, checkpoint,
+            current_review=None, approval=None, resume=False, verify=None):
+    """Only pass a module ID to the injected local executor. Artifact mode also verifies files before reuse or release."""
+    result = execution_context(order, requirements, candidate, report=report,
+                               current_review=current_review, approval=approval)
+    if result["blockers"]:
+        return result
+    binding = result["binding"]
+    checked = report
     dependencies = {key: [] for batch in checked["batches"] for key in batch}
     for edge in checked["edges"]:
         dependencies[edge["dependent"]].append(edge["prerequisite"])
@@ -99,6 +110,7 @@ def execute(order, requirements, candidate, *, report, executor, checkpoint,
     if resume:
         attempts, error = restore(path, binding, dependencies)
         if error:
+            result["status"] = "rejected"
             result["blockers"].append({"code": error})
             return result
     else:

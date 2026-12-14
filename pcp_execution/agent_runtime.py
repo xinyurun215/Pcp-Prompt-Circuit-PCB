@@ -8,6 +8,7 @@ from pathlib import Path
 from time import monotonic
 from pcp_requirements.chat_producer import ChatError, ChatProducer, strict_object
 from pcp_requirements.order import fingerprint
+from . import codex_design
 
 MODEL = "deepseek-flash"
 SYSTEM = (
@@ -27,7 +28,7 @@ def store(path, value):
         f.write(encode(value))
 
 
-def live_client():
+def live_client(*, raw_response=False):
     # Use the same Windows account and key loader as the desktop workbench.
     import local_key as config
 
@@ -43,14 +44,14 @@ def live_client():
         reply = strict_object(raw.decode(), "invalid_response")
         if key in encode(reply).decode():
             raise ChatError("unsafe_response")
-        return reply
+        return raw if raw_response else reply
 
     return send
 
 
-def parse(reply, permitted):
+def _calls(reply, permitted, model, batch_tools=()):
     if (
-        reply.get("model") != MODEL
+        reply.get("model") != model
         or "error" in reply
         or len(reply.get("choices", [])) != 1
     ):
@@ -63,24 +64,29 @@ def parse(reply, permitted):
         or choice.get("finish_reason") != "tool_calls"
         or msg.get("refusal")
         or msg.get("function_call")
-        or len(calls) != 1
+        or not calls
     ):
         raise ValueError("require_single_tool")
-    call = calls[0]
-    name = call["function"]["name"]
-    if call["type"] != "function" or name not in permitted:
-        raise ValueError("tool_not_allowed")
-    raw = call["function"]["arguments"]
-    args = (
-        {}
-        if re.fullmatch(r"\s*\{\s*\}\s*", raw)
-        else strict_object(raw, "invalid_arguments")
-    )
-    return name, args
+    parsed = []
+    for call in calls:
+        name = call["function"]["name"]
+        if call["type"] != "function" or name not in permitted:
+            raise ValueError("tool_not_allowed")
+        if len(calls) > 1 and name not in batch_tools:
+            raise ValueError("require_single_tool")
+        raw = call["function"]["arguments"]
+        args = {} if re.fullmatch(r"\s*\{\s*\}\s*", raw) else strict_object(raw, "invalid_arguments")
+        parsed.append((name, args))
+    return parsed
+
+
+def parse(reply, permitted, model=MODEL):
+    return _calls(reply, permitted, model)[0]
 
 
 def run(task, send, out, *, budget, mode, resume=None):
     """Each decision starts with a fresh projection. Only executor facts enter memory."""
+    model = getattr(task, "model", MODEL)
     memory, finished = restore(task, resume) if resume else ([], None)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
@@ -91,9 +97,13 @@ def run(task, send, out, *, budget, mode, resume=None):
         store(prior / "evidence.json", event)
     reused = len(memory)
     seen = {fingerprint([e["tool"], e["args"]]) for e in memory}
+    deferred = []
     responses = 0
     totals = {}
     calls = 0
+    tool_calls = 0
+    missing_usage = set()
+    started = monotonic()
     elapsed_ms = 0
     status = finished or "budget_exhausted"
     for step in range(reused + 1, (reused if finished else budget) + 1):
@@ -101,12 +111,14 @@ def run(task, send, out, *, budget, mode, resume=None):
         if not tools:
             status = "blocked"
             break
+        if deferred:
+            context = dict(context, not_executed=deferred)
         request = dict(
-            model=MODEL,
+            model=model,
             stream=False,
             tools=tools,
             messages=[
-                dict(role="system", content=SYSTEM),
+                dict(role="system", content=getattr(task, "system", SYSTEM)),
                 dict(role="user", content=encode(context).decode()),
             ],
         )
@@ -115,6 +127,8 @@ def run(task, send, out, *, budget, mode, resume=None):
         store(folder / "request.json", request)
         record = dict(
             step=step,
+            model=model,
+            usage=None,
             allowed=[t["function"]["name"] for t in tools],
             request_bytes=len(encode(request)),
             request_sha256=fingerprint(request),
@@ -124,31 +138,59 @@ def run(task, send, out, *, budget, mode, resume=None):
             calls += 1
             reply = send(request)
             record["elapsed_ms"] = round((monotonic() - start) * 1000)
-            store(folder / "response.json", reply)
+            if isinstance(reply, bytes):
+                with (folder / "response.json").open("xb") as f:
+                    f.write(reply)
+                reply = strict_object(reply.decode(), "invalid_response")
+            else:
+                store(folder / "response.json", reply)
             responses += 1
             usage = reply.get("usage") or {}
-            record["usage"] = usage
+            record["usage"] = usage or None
             for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
                 if type(usage.get(k)) is int:
                     totals[k] = totals.get(k, 0) + usage[k]
-            name, args = parse(reply, {t["function"]["name"] for t in tools})
-            record["tool"] = name
-            key = fingerprint([name, args])
-            if key in seen:
+                else:
+                    missing_usage.add(k)
+            if model == codex_design.MODEL:
+                reply = codex_design.tool_reply(reply)
+            options = _calls(reply, set(record["allowed"]), model, getattr(task, "batch_tools", ()))
+            pending = {}
+            for index, (name, args) in enumerate(options):
+                key = fingerprint([name, args])
+                if key not in seen:
+                    pending.setdefault(key, (index, name, args))
+            if not pending:
                 raise ValueError("no_progress")
+            key = next(iter(pending))
+            index, name, args = pending.pop(key)
+            deferred = [dict(tool=n, args=a) for _, n, a in pending.values()]
+            if len(options) > 1:
+                record.update(proposed=len(options), selected_index=index, not_executed=deferred)
+            record["tool"] = name
             seen.add(key)
-            tool_start = monotonic()
-            value, finished = task.execute(name, args, memory)
-            record["tool_ms"] = round(1000 * (monotonic() - tool_start))
             if hasattr(task, "registry"):
                 record["source"] = task.registry.tools[name].source
+            tool_start = monotonic()
+            tool_calls += 1
+            try:
+                value, finished = task.execute(name, args, memory)
+            finally:
+                record["tool_ms"] = round(1000 * (monotonic() - tool_start))
             event = dict(
                 tool=name, args=args, result=value, scope=fingerprint(task.binding)
             )
-            if any(e["tool"] == name and e["result"] == value for e in memory):
-                raise ValueError("no_progress")
             event["id"] = fingerprint(event)
+            if getattr(task, "stop_on_same_result", True) and any(
+                e["tool"] == name and e["result"] == value for e in memory
+            ):
+                raise ValueError("no_progress")
             store(folder / "evidence.json", event)
+            if hasattr(task, "check_result"):
+                task.check_result(value, memory)
+            if finished and hasattr(task, "save_submission"):
+                call = reply["choices"][0]["message"]["tool_calls"][index]
+                task.save_submission(out, call["function"]["arguments"])
             memory.append(event)
             if hasattr(task, "snapshot"):
                 store(
@@ -175,6 +217,8 @@ def run(task, send, out, *, budget, mode, resume=None):
                 reason
                 if reason
                 in {
+                    *codex_design.ERRORS,
+                    "eda_session_failed",
                     "tool_not_allowed",
                     "wrong_model_or_choice",
                     "require_single_tool",
@@ -194,6 +238,9 @@ def run(task, send, out, *, budget, mode, resume=None):
                     "invalid_cache",
                     "cache_expired",
                     "stale_document",
+                    "candidate_mismatch",
+                    "changed_plan",
+                    "invalid_wiring",
                 }
                 else type(exc).__name__
             )
@@ -213,16 +260,23 @@ def run(task, send, out, *, budget, mode, resume=None):
             store(folder / "metrics.json", record)
     summary = dict(
         mode=mode,
+        model=model,
+        tool_calls=tool_calls,
+        budget=budget,
+        wall_ms=round((monotonic() - started) * 1000),
+        stop_reason=record.get("error", status) if calls else status,
         calls=calls,
         responses=responses,
         elapsed_ms=elapsed_ms,
         reused=reused,
         status=status,
         release=False,
-        totals=totals or None,
+        totals={k:v for k,v in totals.items() if k not in missing_usage} or None,
         evidence=[e["id"] for e in memory],
         scope=fingerprint(task.binding),
     )
+    if calls and "errno" in record:
+        summary["errno"] = record["errno"]
     if hasattr(task, "snapshot"):
         snapshot = task.snapshot(memory, status)
         if status == "blocked" and calls:
