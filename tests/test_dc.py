@@ -3,6 +3,7 @@ import unittest
 from copy import deepcopy
 from examples.execution_fixture import board, approve
 from pcp_execution.agent import CircuitTask
+from pcp_execution.polarity import dark_on
 from pcp_execution.review import review
 from pcp_requirements.order import fingerprint
 
@@ -146,7 +147,143 @@ class TestDC(unittest.TestCase):
         )
         self.assertEqual(r["dc"]["inputs"], self.dc)
 
+    def open_collector(self):
+        # Synthetic switch. Second comparator is unused, supply pins are duplicated.
+        for ref in ("right", "down"):
+            del self.models[ref]
+        self.d["parts"] = [p for p in self.d["parts"] if p["ref"] in self.models]
+        self.parts["switch"][0]["net"] = "o"
+        self.parts["bias"][1]["net"] = "p"
+        self.models["bias"]["params"]["resistance"][0] = 10000
+        self.parts["load"][0]["net"] = "p"
+        self.parts["load"][1]["net"] = "a"
+        self.parts["series"][0]["net"] = "k"
+        self.models["left"].update(kind="potentiometer", pins=dict(a="11", b="13", wiper="12"))
+        self.parts["left"].append(dict(number="13", name="end", net="n"))
+        self.models["left"]["params"]["fraction"] = [0.5, "1", "bench"]
+        u = self.models["u"]
+        u["kind"] = "dual_open_collector"
+        del u["params"]["high_drop"]
+        u["params"]["leakage_max"] = [1e-6, "A", "bench"]
+        for i, (name, net) in enumerate([("IN+", "n"), ("IN-", "p"), ("OUT", "NC_spare")], 16):
+            u["pins"][name+"2"] = str(i)
+            self.parts["u"].append(dict(number=str(i), name=name, net=net))
+        supply = self.models["s"]
+        supply.update(kind="usb_c_sink", pins=dict(VBUS=["1","2"], GND=["3","4"],
+                                                  EH=["5"], CC1="6", CC2="7"))
+        self.parts["s"].clear()
+        for i, (name, net) in enumerate(zip(
+                ("VBUS","VBUS","GND","GND","EH","CC1","CC2"), ("p","p","n","n","n","c1","c2")), 1):
+            self.parts["s"].append(dict(number=str(i), name=name, net=net))
+        for ref in ("c1", "c2"):
+            self.models[ref] = deepcopy(self.models["bottom"])
+            self.parts[ref] = [dict(number="11", name="a", net=ref), dict(number="12", name="b", net="n")]
+            self.d["parts"].append(dict(ref=ref, mpn="test-"+ref, pins=self.parts[ref]))
+
+    def test_open_collector_margins_and_return_limiter(self):
+        self.open_collector()
+        r = self.check()
+        self.assertEqual(r["errors"], [])
+        high, low = r["dc"]["rows"]
+        self.assertAlmostEqual(high["nodes_V"]["y"], 1.65)
+        self.assertAlmostEqual(high["gate_high_V"], 3.29)
+        self.assertAlmostEqual(high["margins"]["switch.drive_V"], 0.49)
+        self.assertAlmostEqual(high["output_A"], 0.00033)
+        self.assertAlmostEqual(high["power_W"]["bias"], 3.3**2/10000)
+        self.assertAlmostEqual(high["power_W"]["left"], 3.3**2/1000)
+        self.assertAlmostEqual(high["power_W"]["c1"], 3.3**2/2000)
+        self.assertAlmostEqual(high["supply_A"], 0.0011+0.0033+0.0001+0.00033+0.013)
+        self.assertAlmostEqual(high["on_A"], 1.3/102)
+        self.assertIs(high["led_on"], True)
+        self.assertIs(low["led_on"], False)
+        self.models["left"]["params"]["fraction"][0] = 2/3
+        row = self.check()["dc"]["rows"][0]
+        self.assertIsNone(row["led_on"])
+        self.assertIn("u.indeterminate", row["issues"])
+
+    def test_parallel_pullups_share_voltage_and_sum_current(self):
+        self.open_collector()
+        for ref in ("pu2", "pu3", "pu4"):
+            self.models[ref] = deepcopy(self.models["bias"])
+            self.d["parts"].append(dict(ref=ref, mpn="test-"+ref, pins=deepcopy(self.parts["bias"])))
+        row = self.check()["dc"]["rows"][0]
+        self.assertAlmostEqual(row["gate_high_V"], 3.3 - 1e-6*2500)
+        self.assertAlmostEqual(row["output_A"], 3.3/2500)
+        for ref in ("bias", "pu2", "pu3", "pu4"):
+            self.assertAlmostEqual(row["power_W"][ref], 3.3**2/10000)
+        self.models["pu4"]["params"]["resistance"][0] = 100
+        self.assertIn("u.output_A", self.check()["dc"]["rows"][0]["issues"])
+
+    def test_open_collector_rejects_wiring_faults(self):
+        self.open_collector()
+        for ref, index, net in [
+            ("s", 1, "n"), ("s", 3, "other"), ("s", 6, "c1"), ("c2", 1, "p"),
+            ("u", 7, "o"), ("u", 5, "x"), ("bias", 1, "n"), ("switch", 0, "x"),
+            ("series", 0, "n"), ("load", 0, "n"), ("left", 1, "p"),
+        ]:
+            with self.subTest(ref=ref, index=index):
+                pin = self.parts[ref][index]
+                old, pin["net"] = pin["net"], net
+                result = self.check()
+                self.assertEqual(result["status"], "REJECT", result.get("unsupported"))
+                self.assertNotIn("dc", result)
+                pin["net"] = old
+
+    def test_open_collector_limits_and_input_swap(self):
+        self.open_collector()
+        u = self.parts["u"]
+        u[2]["net"], u[3]["net"] = u[3]["net"], u[2]["net"]
+        self.assertEqual(self.check()["errors"], ["high u.polarity", "low u.polarity"])
+        u[2]["net"], u[3]["net"] = u[3]["net"], u[2]["net"]
+        self.models["u"]["params"]["leakage_max"][0] = 0.00006
+        high = self.check()["dc"]["rows"][0]
+        self.assertIn("switch.drive_V", high["issues"])
+        self.assertIsNone(high["led_on"])
+        self.models["left"]["params"]["fraction"][0] = 1.1
+        self.assertIn("fraction", self.check()["unsupported"])
+
+    def test_open_collector_polarity_ignores_pin_order(self):
+        self.open_collector()
+        for p in self.d["parts"]:
+            ref = p["ref"]
+            module, p["value"] = {
+                "s": ("usb_power_input", "connector"),
+                "top": ("ambient_light_sensor", "1kohm"),
+                "bottom": ("ambient_light_sensor", "LDR"),
+                "left": ("threshold_reference", "adjustable"),
+                "u": ("comparator_logic", "dual"),
+                "bias": ("comparator_logic", "10kohm"),
+                "series": ("onboard_led_driver", "100ohm"),
+                "switch": ("onboard_led_driver", "switch"),
+                "load": ("onboard_led_driver", "LED"),
+            }.get(ref, ("usb_power_input", "termination"))
+            p["modules"] = [module]
+        parts = self.d["parts"]
+        check = dark_on(parts)
+        self.assertEqual(check["driver"], "nmos_low_side")
+        self.assertEqual([r["led_on"] for r in check["cases"]], [True, False])
+        self.assertEqual(check["equality"], "unverified")
+        parts.append(dict(next(p for p in parts if p["ref"] == "bias"), ref="parallel"))
+        self.assertEqual(dark_on(parts), check)
+        parts.pop()
+        for part in parts:
+            part["pins"].reverse()
+        self.assertEqual(dark_on(parts[::-1]), check)
+        u = self.parts["u"]
+        u[-3]["net"], u[-4]["net"] = u[-4]["net"], u[-3]["net"]
+        self.assertEqual([r["led_on"] for r in dark_on(parts)["cases"]], [False, True])
+        u[0]["net"] = "second-output"
+        with self.assertRaises(ValueError):
+            dark_on(parts)
+
+    def test_open_collector_rename_and_reorder(self):
+        self.open_collector()
+        self.check_rename_and_reorder()
+
     def test_rename_and_reorder(self):
+        self.check_rename_and_reorder()
+
+    def check_rename_and_reorder(self):
         expected = self.check()["dc"]["rows"]
         self.d["parts"].reverse()
         self.d["calculations"] = [dict(formula="VREF=999", result="PASS")]
