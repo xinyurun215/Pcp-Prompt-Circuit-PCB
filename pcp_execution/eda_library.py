@@ -152,30 +152,73 @@ def read_pins(cli, sid, row):
     return pins
 
 
-def lookup(cli, query):
+def canonical_query(query):
     # A complete C number is an identifier, not a fuzzy substring.
-    if re.fullmatch(r"[cC][0-9]{1,16}", query.get("keyword", "")):
-        query = dict(properties=dict(lcsc_id=query["keyword"].upper()))
+    keyword = query.get("keyword")
+    if len(query) == 1 and isinstance(keyword, str) and re.fullmatch(r"[cC][0-9]{1,16}", keyword):
+        return dict(properties=dict(lcsc_id=keyword.upper()))
+    return query
+
+
+def search_rows(cli, sid, query, search, *, limit=LIMIT):
+    raw = cli._read(sid, "search", _SEARCH, dict(search, limit=limit + 1))
+    if not isinstance(raw, list):
+        raise CliError("search", "invalid_result")
+    rows, partial = [], []
+    for item in raw[:limit]:
+        fields = None
+        try:
+            fields = identity(item)
+            # A missing field can only affect uniqueness if this row might match.
+            if any(isinstance(fields[k], str) and fields[k].strip()
+                   and fields[k].casefold() != v.casefold()
+                   for k, v in query.get("properties", {}).items()):
+                continue
+            row = summary(item)
+        except (KeyError, ValueError, TypeError, AttributeError):
+            partial.append((item, fields))
+            continue
+        if matches(row, query):
+            rows.append(row)
+    return rows, partial, len(raw) > limit
+
+
+def same_device(item, fields, row):
+    if any(row[k] != v for k, v in fields.items()):
+        return False
+    for key in (None, "symbol", "footprint"):
+        old, new = (item, row) if key is None else (item.get(key), row[key])
+        if not isinstance(old, dict) or old.get("uuid") != new["uuid"]:
+            return False
+        if old.get("libraryUuid") and old["libraryUuid"] != new["libraryUuid"]:
+            return False
+    return True
+
+
+def lookup(cli, query):
+    query = canonical_query(query)
     try:
         with cli.blank_session() as (sid, version):
-            raw = cli._read(sid, "search", _SEARCH, dict(query, limit=LIMIT + 1))
-            if not isinstance(raw, list):
-                raise CliError("search", "invalid_result")
-            rows = []
-            truncated = len(raw) > LIMIT
-            incomplete = False
-            for item in raw[:LIMIT]:
-                try:
-                    row = summary(item)
-                except (KeyError, ValueError, TypeError, AttributeError):
-                    incomplete = True
-                    continue
-                if matches(row, query):
-                    rows.append(row)
+            rows, partial, truncated = search_rows(cli, sid, query, query)
+            supplier = query.get("properties", {}).get("lcsc_id")
+            if supplier and not truncated and not rows and len(partial) == 1:
+                # Supplier searches can omit libraryUuid. Re-read by the returned MPN,
+                # but still filter by the original ID and verify all three UUIDs.
+                item, fields = partial[0]
+                if fields and fields["lcsc_id"] == supplier and Validator(PROPERTIES).is_valid(fields):
+                    search = dict(properties=dict(mpn=fields["mpn"]))
+                    # A popular MPN can span more than one discovery page. Keep
+                    # the exact supplier filter and refuse truncated confirmations.
+                    rows, partial, truncated = search_rows(cli, sid, query, search, limit=100)
+                    if not truncated and len(rows) <= 1 and (
+                        not rows or partial or not same_device(item, fields, rows[0])
+                    ):
+                        return dict(state="incomplete", version=version, candidates=[],
+                                    truncated=False, reason="unconfirmed_supplier_record")
             result = dict(version=version, candidates=rows, truncated=truncated)
             if len(rows) > 1:
                 return dict(result, state="ambiguous", reason="multiple_candidates")
-            if truncated or incomplete:
+            if truncated or partial:
                 return dict(
                     result,
                     state="incomplete",

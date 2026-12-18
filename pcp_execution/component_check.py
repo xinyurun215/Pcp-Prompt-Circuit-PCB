@@ -173,6 +173,16 @@ def crosscheck_tool(cache, *, cli=None, offline=False):
             dict(properties=dict(lcsc_id=args["lcsc_id"])),
             [],
         )
+        # Some supplier-ID search results omit symbol/footprint fields even
+        # when the full order code returns a complete, readable device.
+        if record.get("reason") == "missing_fields" and not record["candidates"]:
+            alternate, _ = library.invoke(
+                task, "lookup_eda_component", dict(properties=dict(mpn=args["mpn"])), []
+            )
+            if (alternate["state"] == "matched"
+                    and alternate["component"]["lcsc_id"] == args["lcsc_id"]
+                    and alternate["component"]["mpn"] == args["mpn"]):
+                record = alternate
         report = dict(
             requested=args,
             library=record,

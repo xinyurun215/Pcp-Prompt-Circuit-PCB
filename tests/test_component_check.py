@@ -106,6 +106,23 @@ class ComponentCheckTests(unittest.TestCase):
             )
         self.download.assert_not_called()
 
+    def test_incomplete_supplier_search_recovers_same_device_by_order_code(self):
+        incomplete = dict(state="incomplete", reason="missing_fields", candidates=[],
+                          truncated=False, version="v1")
+        self.lookup.side_effect = [incomplete, self.record]
+        self.check("matched")
+        self.assertEqual([c.args[1]["properties"] for c in self.lookup.call_args_list],
+                         [dict(lcsc_id="C123"), dict(mpn="EX999")])
+
+    def test_missing_fields_does_not_accept_different_or_ambiguous_device(self):
+        incomplete = dict(state="incomplete", reason="missing_fields", candidates=[],
+                          truncated=False, version="v1")
+        for alternate in (dict(self.record, component=dict(self.row, lcsc_id="C456")),
+                          dict(incomplete, state="ambiguous", reason="multiple_candidates")):
+            self.lookup.side_effect = [incomplete, alternate]
+            self.assertEqual(self.check()["reasons"], ["missing_fields"])
+        self.download.assert_not_called()
+
     def test_library_failure(self):
         self.lookup.return_value = dict(
             state="session_failed", stage="doctor", reason="not_connected"

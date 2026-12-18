@@ -185,6 +185,63 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(result["state"], "incomplete")
         self.assertTrue(result["truncated"])
 
+    def test_exact_filter_ignores_only_demonstrably_unrelated_incomplete_rows(self):
+        query = dict(properties=dict(mpn="IC-1A"))
+        other = dict(otherProperty={"Manufacturer Part": "IC-1AB"})
+        result = self.lookup(reply([other, self.row]), reply(self.detail), query=query)
+        self.assertEqual(result["state"], "matched")
+        for partial in ({}, dict(otherProperty={"Manufacturer Part": "ic-1a"}), None):
+            result = self.lookup(reply([partial, self.row]), query=query)
+            self.assertEqual(result["reason"], "missing_fields")
+        result = self.lookup(reply([other, self.row]), query=dict(keyword="IC-1A"))
+        self.assertEqual(result["state"], "incomplete")
+
+    def test_exact_supplier_detail_checks_beyond_the_discovery_page(self):
+        partial = dict(self.row)
+        del partial["libraryUuid"]
+        unrelated = dict(otherProperty={"Supplier Part": "C999"})
+        rows = [unrelated] * (LIMIT + 1) + [self.row]
+        result = self.lookup(reply([partial]), reply(rows), reply(self.detail))
+        self.assertEqual(result["state"], "matched")
+        args = self.run.call_args_list[3].args[0]
+        limit = json.loads(args[args.index("--args")+1])["limit"]
+        self.assertGreater(limit, len(rows))
+        conflict = self.lookup(reply([partial]), reply([self.row] + rows))
+        self.assertEqual(conflict["state"], "ambiguous")
+        cut = self.lookup(reply([partial]), reply([self.row] + [unrelated] * (limit-1)))
+        self.assertEqual(cut["reason"], "search_limit")
+        self.assertNotIn("pins", cut)
+
+    def test_incomplete_supplier_row_recovers_only_same_record_and_checks_pins(self):
+        partial = dict(self.row, symbol=dict(self.row["symbol"], libraryUuid=""),
+                       footprint=dict(self.row["footprint"], libraryUuid=""))
+        del partial["libraryUuid"]
+        other = dict(otherProperty={"Supplier Part": "C999"})
+        result = self.lookup(reply([partial]), reply([other, self.row]), reply(self.detail))
+        self.assertEqual(result["state"], "matched")
+        self.assertEqual(result["component"]["lcsc_id"], "C123")
+        self.assertEqual(len(result["pins"]), 2)
+        args = self.run.call_args_list[3].args[0]
+        self.assertEqual(json.loads(args[args.index("--args")+1])["properties"], {"mpn":"IC-1A"})
+        for rows in (
+            [], [self.row, {}], [self.row, self.row], [self.row] * (LIMIT + 1),
+            [dict(self.row, uuid="other")],
+            [dict(self.row, otherProperty=dict(self.row["otherProperty"], Manufacturer="other"))],
+            [dict(self.row, symbol=dict(self.row["symbol"], uuid="wrong"))],
+            [dict(self.row, footprint=dict(self.row["footprint"], uuid="wrong"))],
+            [dict(self.row, otherProperty=dict(self.row["otherProperty"], **{"Supplier Part":"C999"}))],
+        ):
+            with self.subTest(rows=len(rows)):
+                result = self.lookup(reply([partial]), reply(rows))
+                self.assertIn(result["state"], ("incomplete", "ambiguous"))
+                self.assertNotIn("pins", result)
+                self.assertEqual(self.run.call_count, 5)
+        result = self.lookup(reply([partial]), reply([self.row]), reply(dict(self.detail, geometry=[])))
+        self.assertEqual(result["reason"], "invalid_device_detail")
+        result = self.lookup(reply([partial]), query=dict(properties=dict(lcsc_id="C123", mpn="WRONG")))
+        self.assertEqual(result["state"], "no_match")
+
+
     def test_fuzzy_and_ignored_filters_are_rechecked(self):
         for query in [
             dict(keyword="NOPE"),
