@@ -12,6 +12,9 @@ from pcp_requirements.chat_producer import ChatError, strict_object
 from pcp_requirements.sol import MODEL
 from .registry import obj, STRING
 
+# An item of type "error" is diagnostic. Top-level error/turn.failed still abort.
+PASSIVE_ITEMS = {"agent_message", "reasoning", "todo_list", "warning", "error", "context_compaction"}
+
 ERRORS = {
     "codex_missing": "找不到 Codex CLI，请检查本机安装。",
     "codex_login": "请先在 Codex 使用 ChatGPT 账号登录。",
@@ -61,7 +64,7 @@ def invoke(command, directory, prompt=None):
         return subprocess.run(
             command, cwd=directory, env=env, input=prompt, capture_output=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            timeout=300 if prompt else 20,
+            timeout=900 if prompt else 20,
         )
     except subprocess.TimeoutExpired:
         raise ChatError("codex_timeout") from None
@@ -112,7 +115,7 @@ def decode(result, folder):
             item = event["item"]
             label = item["type"]
             trace["items"].append(label if re.fullmatch(r"[a-z_]{1,50}", label) else "unknown")
-            if label not in ("agent_message", "reasoning", "todo_list", "warning", "context_compaction"):
+            if label not in PASSIVE_ITEMS:
                 error = "codex_activity"
             elif kind == "item.completed" and item["type"] == "agent_message":
                 messages.append(item["text"])

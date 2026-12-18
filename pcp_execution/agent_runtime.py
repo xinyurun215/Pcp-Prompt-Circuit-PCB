@@ -9,6 +9,7 @@ from time import monotonic
 from pcp_requirements.chat_producer import ChatError, ChatProducer, strict_object
 from pcp_requirements.order import fingerprint
 from . import codex_design
+from .eda_library import canonical_query
 
 MODEL = "deepseek-flash"
 SYSTEM = (
@@ -34,7 +35,7 @@ def live_client(*, raw_response=False):
 
     key = config.load()
     client = ChatProducer(
-        "https://api.deepseek.com/chat/completions", MODEL, config.ENV, 180
+        "https://api.deepseek.com/chat/completions", MODEL, config.ENV, 900 if raw_response else 180
     )
 
     def send(request):
@@ -84,10 +85,16 @@ def parse(reply, permitted, model=MODEL):
     return _calls(reply, permitted, model)[0]
 
 
-def run(task, send, out, *, budget, mode, resume=None):
+def action_key(name, args):
+    if name == "lookup_eda_component":
+        args = canonical_query(args)
+    return fingerprint([name, args])
+
+
+def run(task, send, out, *, budget, mode, resume=None, stop=None, initial=None):
     """Each decision starts with a fresh projection. Only executor facts enter memory."""
     model = getattr(task, "model", MODEL)
-    memory, finished = restore(task, resume) if resume else ([], None)
+    memory, finished = restore(task, resume) if resume else (list(initial or ()), None)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
     store(out / "binding.json", task.binding)
@@ -96,7 +103,9 @@ def run(task, send, out, *, budget, mode, resume=None):
         prior.mkdir()
         store(prior / "evidence.json", event)
     reused = len(memory)
-    seen = {fingerprint([e["tool"], e["args"]]) for e in memory}
+    seen = {action_key(e["tool"], e["args"]): e for e in memory}
+    repeats = 0
+    recalled = getattr(task, "previous_query", None)
     deferred = []
     responses = 0
     totals = {}
@@ -106,8 +115,17 @@ def run(task, send, out, *, budget, mode, resume=None):
     started = monotonic()
     elapsed_ms = 0
     status = finished or "budget_exhausted"
-    for step in range(reused + 1, (reused if finished else budget) + 1):
+    step = reused
+    while not finished and (budget is None or step < budget):
+        if stop is not None and stop.is_set():
+            status = "user_stopped"
+            break
+        step += 1
         context, tools = task.project(memory)
+        if "remaining_calls" in context and budget is not None:
+            context["remaining_calls"] = budget - step + 1
+        if recalled:
+            context = dict(context, repeated_query=recalled)
         if not tools:
             status = "blocked"
             break
@@ -157,18 +175,27 @@ def run(task, send, out, *, budget, mode, resume=None):
             options = _calls(reply, set(record["allowed"]), model, getattr(task, "batch_tools", ()))
             pending = {}
             for index, (name, args) in enumerate(options):
-                key = fingerprint([name, args])
+                key = action_key(name, args)
                 if key not in seen:
                     pending.setdefault(key, (index, name, args))
             if not pending:
+                # Refresh the omitted candidates without running the lookup twice.
+                key = action_key(*options[0])
+                record["repeated_evidence"] = seen[key]["id"]
+                if hasattr(task, "recall") and repeats < 2:
+                    repeats += 1
+                    recalled = task.recall(seen[key])
+                    record["consecutive_repeats"] = repeats
+                    continue
                 raise ValueError("no_progress")
+            repeats = 0
+            recalled = None
             key = next(iter(pending))
             index, name, args = pending.pop(key)
             deferred = [dict(tool=n, args=a) for _, n, a in pending.values()]
             if len(options) > 1:
                 record.update(proposed=len(options), selected_index=index, not_executed=deferred)
             record["tool"] = name
-            seen.add(key)
             if hasattr(task, "registry"):
                 record["source"] = task.registry.tools[name].source
             tool_start = monotonic()
@@ -181,6 +208,7 @@ def run(task, send, out, *, budget, mode, resume=None):
                 tool=name, args=args, result=value, scope=fingerprint(task.binding)
             )
             event["id"] = fingerprint(event)
+            seen[key] = event
             if getattr(task, "stop_on_same_result", True) and any(
                 e["tool"] == name and e["result"] == value for e in memory
             ):
@@ -188,7 +216,7 @@ def run(task, send, out, *, budget, mode, resume=None):
             store(folder / "evidence.json", event)
             if hasattr(task, "check_result"):
                 task.check_result(value, memory)
-            if finished and hasattr(task, "save_submission"):
+            if finished == "candidate_submitted" and hasattr(task, "save_submission"):
                 call = reply["choices"][0]["message"]["tool_calls"][index]
                 task.save_submission(out, call["function"]["arguments"])
             memory.append(event)
@@ -239,11 +267,14 @@ def run(task, send, out, *, budget, mode, resume=None):
                     "cache_expired",
                     "stale_document",
                     "candidate_mismatch",
+                    "incomplete_submission",
                     "changed_plan",
                     "invalid_wiring",
                 }
                 else type(exc).__name__
             )
+            if record["error"] == "incomplete_submission":
+                record["submission_issues"] = task.submission_issues
             if isinstance(exc, OSError):
                 record["errno"] = exc.errno
             if (
@@ -277,6 +308,8 @@ def run(task, send, out, *, budget, mode, resume=None):
     )
     if calls and "errno" in record:
         summary["errno"] = record["errno"]
+    if calls and "submission_issues" in record:
+        summary["submission_issues"] = record["submission_issues"]
     if hasattr(task, "snapshot"):
         snapshot = task.snapshot(memory, status)
         if status == "blocked" and calls:
@@ -298,7 +331,8 @@ def restore(task, folder):
         raise ValueError("scope_mismatch")
     memory = []
     finished = None
-    for path in sorted(folder.glob("[0-9][0-9]/evidence.json")):
+    paths = (p for p in folder.glob("*/evidence.json") if p.parent.name.isdecimal())
+    for path in sorted(paths, key=lambda p: int(p.parent.name)):
         if finished or path.parent.name != f"{len(memory) + 1:02d}":
             raise ValueError("invalid_history")
         event = read_json(path)

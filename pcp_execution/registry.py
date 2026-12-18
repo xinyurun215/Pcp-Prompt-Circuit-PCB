@@ -68,6 +68,12 @@ class Registry:
                 "documented",
                 "unverified",
                 "candidate_submitted",
+                "needs_clarification",
+                "needs_reselection",
+                "reselection_blocked",
+                "redesign_reviewed",
+                "redesign_blocked",
+                "no_progress",
             },
             "invalid_terminal",
         )

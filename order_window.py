@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+from threading import Event
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
@@ -238,6 +239,8 @@ class Window:
         self.model = ttk.Combobox(self.model_row,state="readonly",font=(FONT,10),
                                   values=("DeepSeek Flash", "Codex · ChatGPT / GPT-6.2 Sol"))
         self.model.current(0)
+        self.resume = button(self.model_row, "继续上次", lambda: self.start_design(resume=True))
+        self.audit = button(self.model_row, "审核候选", self.audit_candidate)
         self.model.pack(side="left",fill="x",expand=True,padx=(10,0))
         self.result = field(right,"需求与依赖排序","拆解与排序最多 4 次调用，设计需另行批准。")
         self.new()
@@ -383,11 +386,10 @@ class Window:
         return prepare(self.current,self.current_order(),self.report,self.draft)
 
     def set_approval(self, folder, report):
-        from pcp_execution.design import BUDGET
         self.approved = (folder,report)
         self.model_row.pack(fill="x",pady=(0,5))
         self.design.config(text="生成候选",command=self.start_design)
-        self.status.config(text=f"已批准 {report['candidate_sha256'][:12]}  /  生成候选最多 {BUDGET} 轮")
+        self.status.config(text=f"已批准 {report['candidate_sha256'][:12]}  /  设计不限轮数，可手动停止")
 
     def review_plan(self):
         from order_design import approval_text, save_approved
@@ -418,9 +420,65 @@ class Window:
         tk.Button(dialog,text="批准本版规划",command=approve,bg=TEAL,fg="white",
                   padx=20,pady=8).pack(side="right",padx=12,pady=10)
 
-    def start_design(self):
-        from pcp_execution.design import generate as design, BUDGET, load_plan, MODELS
-        from pcp_execution.codex_design import ERRORS
+    def audit_candidate(self):
+        from pcp_execution.revision import revise
+        from pcp_execution.design import load_plan
+        from pcp_planning.__main__ import read_json
+        if self.busy or not self.approved:
+            return
+        folder, approved = self.approved
+        path = filedialog.askopenfilename(initialdir=folder, filetypes=[("电路候选", "design.json")])
+        if not path:
+            return
+        run = Path(path).parent
+        inputs, plan, _ = load_plan(folder)
+        if (run.parent != folder or Path(path).name != "design.json" or
+                plan != approved or inputs["order"] != self.current_order()):
+            self.status.config(text="请选当前已批准规划下的首稿 design.json。")
+            return
+        out = folder/("audit-"+uuid4().hex)
+        stop = Event()
+        def work(progress):
+            return revise(folder,run,out,repairs=repairs,progress=progress,stop=stop)
+        def done(result):
+            report = read_json(out / f"review-{len(result['reviews']) - 1:02d}.json")
+            lines = [f"独立审核 · {report['status']} · 未放行", run.name,
+                     f"修订请求 {result['calls']} 次，已审核 {len(result['reviews'])} 版",
+                     f"库记录核对 {len(report['library_checked'])} 件，待核 {len(report['pending'])} 件",
+                     *report["errors"]]
+            if report["submission_issues"]:
+                lines.append("待审材料缺项或引用错误 · " + "、".join(report["submission_issues"]))
+            for blocker in report["design_blockers"]:
+                lines.append("待解决 · " + "、".join(blocker["refs"]) + " · " + blocker["reason"])
+            if "polarity" in report:
+                for case in report["polarity"]["cases"]:
+                    lines.append(("低于阈值" if case["light"] == "below" else "高于阈值")
+                                 + (" · 亮" if case["led_on"] else " · 灭"))
+                lines.append("仅推算极性，校准和等号行为待验证。")
+            if report.get("unsupported"):
+                lines.append("整板计算未完成 · " + report["unsupported"])
+            if result.get("question"):
+                lines.append(result["question"])
+            if result.get("reselection"):
+                item = result["reselection"]
+                lines[1:1] = ["模型建议重新选型 · " + "、".join(item["refs"]) + " · 未换件",
+                              item["reason"], "模型提出的复验条件（未经独立验证） · " + item["criteria"]]
+            self.pages[0] = "\n".join([*lines, result["stop_reason"], str(out)])
+            self.tabs[0].config(text="审核结果")
+            self.switch(0)
+            self.result_title.config(text="独立审核  /  未放行")
+            self.status.config(text="审核已另存，原稿未修改。")
+        model = read_json(run/"binding.json")["model"]
+        choice = messagebox.askyesnocancel("审核方式",
+            f"发现错误时，允许 {model} 修订接线并复审，或报告选型阻塞吗？\n"
+            "是 · 最多额外请求 2 次，修订另存\n否 · 仅本地审核，不调用模型")
+        if choice is not None:
+            repairs = 2 if choice else 0
+            self.background(work,done,stop=stop)
+
+    def start_design(self, *, resume=False):
+        from pcp_execution.design import generate as design, load_plan, MODELS
+        from pcp_execution.codex_design import ERRORS, PASSIVE_ITEMS
         from pcp_planning.__main__ import read_json
         from pcp_requirements.order import fingerprint
         if self.busy or not self.approved:
@@ -443,6 +501,20 @@ class Window:
             self.status.config(text="请选择设计模型。")
             return
         model = MODELS[index]
+        previous = None
+        if resume:
+            for path in sorted(folder.glob("run-*/summary.json"), key=lambda p:p.stat().st_mtime_ns,
+                               reverse=True):
+                info = read_json(path)
+                if info["mode"] != "live" or info["model"] != model or not info["evidence"]:
+                    continue
+                if info["status"] != "candidate_submitted":
+                    previous = path.parent
+                break
+            if previous is None:
+                self.status.config(text="所选模型没有可继续的未完成记录。")
+                return
+        stop = Event()
         out = folder/("run-"+uuid4().hex)
         self.status.config(text="正在生成电路候选，未授权写入工程。")
         def work(progress):
@@ -454,7 +526,7 @@ class Window:
                 if profile:
                     progress("正在连接嘉立创半离线器件库…")
                 with local_editor(profile) if profile else nullcontext() as cli:
-                    result = design(folder,out,budget=BUDGET,progress=progress,model=model,cli=cli)
+                    result = design(folder,out,stop=stop,progress=progress,model=model,cli=cli,resume=previous)
             except (CliError,OSError) as exc:
                 if isinstance(exc,OSError) and out.exists():
                     raise
@@ -478,11 +550,20 @@ class Window:
                 reason = "本轮回复未提供唯一有效的工具动作，未执行本轮请求。"
             if reason == "budget_exhausted":
                 reason = f"已达到本次设定的 {result['budget']} 轮上限。"
+            if reason == "user_stopped":
+                reason = "已按你的要求停止，未发起下一轮请求。"
+            if reason == "no_progress":
+                reason = "连续多轮只提出已查过的请求。记录已保存，可点「继续上次」。"
+            if reason == "incomplete_submission":
+                reason = "待审材料缺项或引用错误 · " + "、".join(result["submission_issues"])
+            if reason == "TimeoutError":
+                reason = "模型请求超时，已保存此前的工具记录，可点「继续上次」。"
+            last_step = result["reused"] + result["calls"]
             if result["stop_reason"] in ("codex_activity","codex_model_mismatch","codex_fallback"):
-                status_file = out / f"{result['calls']:02d}" / "codex-status.json"
+                status_file = out / f"{last_step:02d}" / "codex-status.json"
                 if status_file.is_file():
                     status = read_json(status_file)
-                    details = [t for t in status["items"] if t not in ("reasoning","agent_message")]
+                    details = [t for t in status["items"] if t not in PASSIVE_ITEMS]
                     details.extend(m for m in status["reported_models"] if m != result["model"])
                     reason += " " + (", ".join(dict.fromkeys(details)) or "详见 codex-status.json")
             tokens = (result["totals"] or {}).get("total_tokens", "未知")
@@ -491,10 +572,12 @@ class Window:
                      f"请求 {result['calls']} 次，响应 {result['responses']} 次，工具调用 {result['tool_calls']} 次",
                      f"耗时 {result['wall_ms']} ms，Token {tokens}",
                      f"停止原因  {reason}","",str(out)]
+            if previous:
+                lines.insert(1,f"沿用 {result['reused']} 条证据 · 以下用量仅计本次续跑")
             if result["mode"] == "fixture":
                 lines.insert(0,"模型响应回放 · 未发起模型请求")
             if result["calls"]:
-                last = out / f"{result['calls']:02d}"
+                last = out / f"{last_step:02d}"
                 metrics = read_json(last/"metrics.json")
                 if metrics.get("proposed"):
                     lines.insert(4,f"本轮提出 {metrics['proposed']} 项，选中第 {metrics['selected_index']+1} 项。")
@@ -516,13 +599,18 @@ class Window:
             self.switch(0)
             self.result_title.config(text="电路设计  /  未放行")
             self.status.config(text="记录已保存   /   " + out.name[:14] + "…")
-        self.background(work,done)
+        self.background(work,done,stop=stop)
 
-    def background(self, job, done):
+    def background(self, job, done, *, stop=None):
         self.busy = True
         self.model.config(state="disabled")
         for widget in [*self.buttons,self.goal,self.extra]:
             widget.config(state="disabled")
+        if stop is not None:
+            def request_stop():
+                stop.set()
+                self.design.config(text="等待本轮结束",state="disabled")
+            self.design.config(text="本轮后停止",command=request_stop,state="normal")
         messages = SimpleQueue()
         future = self.pool.submit(job,messages.put)
         def poll():
@@ -532,6 +620,8 @@ class Window:
                 self.root.after(100,poll)
                 return
             self.busy = False
+            if stop is not None:
+                self.design.config(text="生成候选",command=self.start_design)
             self.model.config(state="readonly")
             for widget in [*self.buttons,self.goal,self.extra]:
                 widget.config(state="normal")
