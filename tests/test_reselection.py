@@ -31,7 +31,8 @@ class ReselectionTests(unittest.TestCase):
         for value in model["params"].values():
             value[2] = "replacement"
         self.profiles = {"C900": dict(component=identity(u), model=model, value=u["value"],
-            sources={"replacement": dict(kind="assumption", condition="Synthetic new component")})}
+            sources={"replacement": dict(kind="assumption", condition="Synthetic new component",
+                                         supply_range_V=[3, 3.6])})}
         f.dc["models"]["u"]["params"]["offset_max"][0] = 0.6
         f.dc["cases"][1]["overrides"]["u"] = dict(offset_max=[0.7,"V","bench"])
         self.cross = response("lookup_eda_component", dict(keyword="other"))
@@ -146,6 +147,13 @@ class ReselectionTests(unittest.TestCase):
         self.assertEqual(r["stop_reason"], "tool_not_allowed")
         self.assertFalse((self.out/"candidate/design.json").exists())
 
+    def test_missing_bias_coverage_cannot_enable_submission(self):
+        self.start()
+        del self.profiles["C900"]["model"]["params"]["input_bias_max"]
+        r = self.play(self.cross, self.screen(), response("submit_design", self.new))
+        self.assertEqual(r["stop_reason"], "tool_not_allowed")
+        self.assertFalse((self.out/"candidate/design.json").exists())
+
     def test_mismatched_profile_is_blocked(self):
         self.start()
         self.profiles["C900"]["component"]["mpn"] = "foreign"
@@ -183,4 +191,11 @@ class ReselectionTests(unittest.TestCase):
         self.assertAlmostEqual(result["offset_ceiling_V"], 0.00015)
         self.assertEqual(result["fixed_input_offset_ceiling_V"], 0.0)
         self.assertEqual(result["critical_cases"], ["closer","edge"])
+
+    def test_limits_reserve_bias_in_both_directions(self):
+        rows = [dict(id="on", delta_V=0.05, bias_error_V=0.01, expect_high=True, nodes_V={"p": 3}),
+                dict(id="off", delta_V=-0.03, bias_error_V=0.02, expect_high=False, nodes_V={"p": 3})]
+        limits = selection_limits(dict(dc=dict(rows=rows)))
+        self.assertAlmostEqual(limits["fixed_input_offset_ceiling_V"], 0.01)
+        self.assertAlmostEqual(limits["offset_ceiling_V"], 0.025)
 

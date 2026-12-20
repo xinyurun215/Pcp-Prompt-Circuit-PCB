@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from order_design import prepare, save_approved
+from order_window import audit_text
 from pcp_execution.design import generate, identity
 from pcp_execution.revision import revise, audit, read_candidate
 from pcp_planning.__main__ import read_json
@@ -82,6 +83,111 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(first,audit(self.folder,data,events,cache=self.root,dc=self.dc))
         self.assertEqual(self.repair()["calls"],0)
 
+    def test_library_rated_passive_and_bench_followup_allow_design_only(self):
+        top = next(p for p in self.good["parts"] if p["ref"] == "top")
+        top.update(value="1kΩ", sources=[])
+        self.pins.pop("top")
+        self.good["blockers"] = [dict(refs=["top"], reason="manual unavailable"),
+                                 dict(refs=["load"], kind="bench", reason="Measure brightness")]
+        self.initial(self.good)
+        raw, _, events = read_candidate(self.folder, self.run_dir)
+        result = self.repair()
+        self.assertEqual(result["stop_reason"], "checks_passed")
+        r = read_json(self.dest/"review-00.json")
+        self.assertEqual(r["status"], "DESIGN_PASS")
+        self.assertFalse(r["release"])
+        self.assertEqual(r["manual_pending"], ["top"])
+        self.assertEqual(r["pending"], [])
+        self.assertEqual(r["component_basis"]["top"], "library_rated")
+        self.assertEqual(len(r["deferred_checks"]), 2)
+        self.assertEqual(r["stages"], dict(design="DESIGN_PASS", engineering="NOT_REVIEWED",
+                                            physical="NOT_TESTED"))
+        self.assertEqual(result["calls"], 0)
+        text = "\n".join(audit_text(r))
+        self.assertIn("设计通过", text)
+        self.assertIn("待实测 · load", text)
+        self.assertIn("未授权写入", text)
+        self.dc["models"]["top"]["params"]["power_max"][0] = 0.000001
+        fault = audit(self.folder, raw, events, dc=self.dc, cache=self.root)
+        self.assertEqual(fault["status"], "REJECT")
+        self.assertIn("top.power_W", str(fault["errors"]))
+
+    def test_wrong_value_and_crosscheck_conflict_cannot_be_waived(self):
+        top = next(p for p in self.good["parts"] if p["ref"] == "top")
+        top.update(value="10kΩ", sources=[])
+        self.pins.pop("top")
+        self.good["blockers"] = [dict(refs=["top"], kind="manual", reason="missing")]
+        self.initial(self.good)
+        raw, _, events = read_candidate(self.folder, self.run_dir)
+        r = audit(self.folder, raw, events, dc=self.dc, cache=self.root)
+        self.assertEqual(r["status"], "REJECT")
+        self.assertIn("top resistance mismatch", r["errors"])
+        top["value"] = "1kΩ"
+        events[top["library"]["evidence"]-1]["result"]["state"] = "mismatch"
+        r = audit(self.folder, json.dumps(self.good).encode(), events, cache=self.root,
+                  dc=dict(self.dc, design=fingerprint(self.good)))
+        self.assertEqual(r["status"], "REJECT")
+        self.assertIn("top component evidence conflict", r["errors"])
+
+    def test_host_reference_must_cover_the_same_active_part_and_overrides(self):
+        u = next(p for p in self.good["parts"] if p["ref"] == "u")
+        u["sources"] = []
+        self.pins.pop("u")
+        self.good["blockers"] = [dict(refs=["u"], kind="manual", reason="No manufacturer PDF")]
+        self.initial(self.good)
+        raw, _, events = read_candidate(self.folder, self.run_dir)
+        def assess():
+            return audit(self.folder, raw, events, cache=self.root, dc=self.dc)
+        self.assertEqual(assess()["pending"], ["u"])
+        self.dc["sources"]["supplier"] = dict(kind="reference", component=identity(u),
+            url="https://example.org/catalogue", sha256="a"*64, page=1,
+            condition="Reviewed distributor specification", supply_range_V=[3, 3.6])
+        for param in self.dc["models"]["u"]["params"].values():
+            param[2] = "supplier"
+        approved = assess()
+        self.assertEqual(approved["status"], "DESIGN_PASS")
+        self.assertEqual(approved["component_basis"]["u"], "parameter_reference")
+        self.dc["sources"]["low_only"] = dict(self.dc["sources"]["supplier"], supply_range_V=[2,3])
+        self.dc["cases"][0]["overrides"] = dict(u=dict(low=[0.1,"V","low_only"]))
+        self.assertEqual(assess()["dc_pending"][0]["parameter"], "u.low")
+        self.dc["cases"][0]["overrides"] = dict(u=dict(offset_max=[0.01,"V","bench"]))
+        self.assertEqual(assess()["status"], "HOLD")
+        del self.dc["cases"][0]["overrides"]
+        self.dc["sources"]["supplier"]["component"]["mpn"] = "different"
+        self.assertEqual(assess()["status"], "REJECT")
+
+    def test_capacitor_needs_nonpolar_pins_and_voltage_margin(self):
+        from pcp_execution.risk import passive_rating
+        part = dict(ref="bypass", value="100nF", pins=[dict(name="1"), dict(name="2")])
+        model = dict(kind="capacitor", params=dict(voltage_max=[6.3,"V","bench"]))
+        self.assertTrue(passive_rating(part, model, self.dc, []))
+        for a, b in (("+","-"), ("A","K")):
+            part["pins"] = [dict(name=a), dict(name=b)]
+            self.assertFalse(passive_rating(part, model, self.dc, []))
+        part["pins"] = [dict(name="1"), dict(name="2")]
+        model["params"]["voltage_max"][0] = 0
+        self.assertFalse(passive_rating(part, model, self.dc, []))
+
+    def test_known_design_blocker_is_not_a_bench_warning(self):
+        self.good["blockers"] = [dict(refs=["top"], kind="design", reason="manual unavailable")]
+        self.initial(self.good)
+        self.assertEqual(self.repair()["stop_reason"], "pending_evidence")
+        report = read_json(self.dest/"review-00.json")
+        self.assertEqual(report["design_blockers"], self.good["blockers"])
+        self.assertFalse(report["deferred_checks"])
+
+    def test_variable_sensor_and_unclassified_risks_still_block(self):
+        bottom = next(p for p in self.good["parts"] if p["ref"] == "bottom")
+        bottom.update(value="2kΩ", sources=[])
+        self.pins.pop("bottom")
+        self.good["blockers"] = [dict(refs=["bottom"], kind="manual", reason="missing")]
+        self.initial(self.good)
+        raw, _, events = read_candidate(self.folder, self.run_dir)
+        result = audit(self.folder, raw, events, cache=self.root, dc=self.dc)
+        self.assertEqual(result["pending"], ["bottom"])
+        self.assertFalse(result["checks_passed"])
+        self.assertFalse(audit(self.folder, raw, events, cache=self.root)["checks_passed"])
+
     def test_legacy_read_and_incomplete_or_blocked_packet_cannot_pass(self):
         self.initial(self.good)
         _, _, events = read_candidate(self.folder, self.run_dir)
@@ -139,6 +245,30 @@ class RevisionTests(unittest.TestCase):
         self.initial(self.bad)
         r = self.repair(response("submit_design",dict(self.bad,rationale="same wiring")))
         self.assertEqual((r["stop_reason"],r["calls"]),("no_progress",1))
+
+    def test_missing_input_evidence_stops_without_repair(self):
+        self.initial(self.good)
+        del self.dc["models"]["u"]["params"]["input_bias_max"]
+        del self.dc["sources"]["bench"]["supply_range_V"]
+        result = self.repair()
+        self.assertEqual((result["stop_reason"], result["calls"]), ("pending_evidence", 0))
+        report = read_json(self.dest/"review-00.json")
+        self.assertFalse(report["checks_passed"])
+        self.assertEqual(report["errors"], [])
+        self.assertEqual({g["reason"] for g in report["dc_pending"]},
+                         {"missing_input_bias_max", "missing_supply_range"})
+        self.assertEqual([g["cases"] for g in report["dc_pending"]], [["high", "low"]]*2)
+
+    def test_bias_error_and_uncovered_supply_reach_repair(self):
+        self.initial(self.good)
+        self.dc["models"]["u"]["params"]["input_bias_max"][0] = 0.0005
+        self.dc["sources"]["bench"]["supply_range_V"] = [3.4, 3.6]
+        self.repair(response("request_clarification", dict(question="Which supply?")))
+        sent = json.loads(self.send.call_args.args[0]["messages"][1]["content"])["dc"]
+        self.assertEqual(len(sent["pending"]), 2)
+        self.assertEqual([row["id"] for row in sent["failed_cases"]], ["high"])
+        row = sent["failed_cases"][0]
+        self.assertAlmostEqual(row["input_error_V"], row["bias_error_V"] + 0.01)
 
     def test_renaming_nets_and_reordering_is_not_a_repair(self):
         self.initial(self.bad)
@@ -216,4 +346,57 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(result["stop_reason"], "pending_evidence")
         self.assertEqual(result["calls"],0)
         send.assert_not_called()
+
+    def test_evidence_revision_recovers_only_verified_tools_after_truncation(self):
+        from pcp_execution.evidence_revision import revise_evidence
+        self.initial(self.good)
+        raw = (self.run_dir/"design.json").read_bytes()
+        cut = response("submit_design", self.good)
+        cut["choices"][0]["finish_reason"] = "length"
+        partial = self.root/"partial"
+        failed = revise_evidence(self.folder, self.run_dir, partial, self.dc, {}, send=Mock(return_value=cut))
+        self.assertEqual(failed["status"], "blocked")
+        self.assertFalse((partial/"candidate/design.json").exists())
+        send = Mock(return_value=response("submit_design", self.good))
+        result = revise_evidence(self.folder, self.run_dir, self.dest, self.dc, {}, send=send, resume=partial)
+        self.assertEqual(result["status"], "candidate_submitted")
+        self.assertEqual(result["reused"], len(self.actions))
+        self.assertEqual(send.call_args.args[0]["max_tokens"], 98304)
+        self.assertEqual((self.run_dir/"design.json").read_bytes(), raw)
+        event = partial/"candidate/01/evidence.json"
+        data = read_json(event)
+        data["result"]["state"] = "mismatch"
+        event.write_text(json.dumps(data), encoding="utf8")
+        with self.assertRaisesRegex(ValueError, "invalid_evidence"):
+            revise_evidence(self.folder, self.run_dir, self.root/"wrong", self.dc, {}, send=send, resume=partial)
+        send.assert_called_once()
+
+    def test_reassessment_reopens_source_errors_only_and_rechecks_full_packet(self):
+        from pcp_execution.evidence_revision import revise_evidence
+        from pcp_execution.qualification import review_input
+        self.initial(self.good)
+        d = deepcopy(self.good)
+        top = next(p for p in d["parts"] if p["ref"]=="top")
+        link = "https://example.org/alternative"
+        top["sources"][0]["url"] = link
+        reply = response("submit_design", d)
+        reply["usage"] = dict(prompt_tokens=10, completion_tokens=20, total_tokens=30)
+        revise_evidence(self.folder, self.run_dir, self.dest, self.dc, {}, send=Mock(return_value=reply))
+        run = self.dest/"candidate"
+        self.assertFalse((run/"design.json").exists())
+        with self.assertRaisesRegex(ValueError, "incomplete_submission"):
+            review_input(self.folder, run)
+        def lookup(component, pins):
+            if component == identity(top):
+                return dict(reviewed=dict(url=link, page=3))
+        with patch("pcp_execution.catalog.lookup", side_effect=lookup):
+            raw, _, _ = review_input(self.folder, run)
+            self.assertEqual(raw, reply["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"].encode())
+            path = self.dest/"parent.json"
+            parent = read_json(path)
+            parent["review_sha256"] = "other"
+            path.write_text(json.dumps(parent),encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "invalid_parent"):
+                review_input(self.folder, run)
+        self.assertFalse((run/"design.json").exists())
 

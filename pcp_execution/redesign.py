@@ -110,6 +110,7 @@ class RedesignTask(DesignTask):
 增件用新位号，复用对应库记录。可在 editable_modules 内调整传感、参考、驱动和接线。
 trims 为电位器滑动端从 b 端起的比例数组；未调整填空数组。禁止改模型参数、用户要求、供电工况或审批。
 按 history 和 library_evidence 填库序号及全部物理脚，原有器件的 value 字符串逐字保留。手册未核实的器件 sources=[]，blockers 中列对应位号和原因。
+blockers 按 kind 分开填 manual（仅缺手册）、bench（待实测）或 design（设计阻塞）。
 电阻网络可串并联分压。比较器可用单只或并联电阻上拉，电位器滑动端须无负载，限流用单个串联电阻。不要把试算假设写成实际保证。
 states 与 bench 各自覆盖全部 requirement_ids。计算注明依据和单位，不能冒充实测。仅调用一个工具。
 复审失败后，若还有实质不同的可行改案可继续，否则用 stop_redesign 说明具体瓶颈和必要条件。
@@ -168,7 +169,8 @@ limits 是原输入的采样必要条件，不等于连续边界证明。"""
                                      review_sha256=fingerprint(r), status=r["status"],
                                      checks_passed=r["checks_passed"]))
             feedback = dict(self.reviews[-1], errors=r["errors"], pending=r["pending"],
-                            unsupported=r.get("unsupported"), blockers=r["design_blockers"])
+                            unsupported=r.get("unsupported"), blockers=r["design_blockers"],
+                            deferred_checks=r["deferred_checks"])
             if "dc" in r:
                 feedback.update(dc=dc_feedback(r), limits=selection_limits(r))
             if r["checks_passed"]:

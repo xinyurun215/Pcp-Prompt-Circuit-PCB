@@ -55,7 +55,7 @@ def review(data, order, report, *, cache=None, evidence=None, dc=None, **inputs)
             if "lcsc_id" not in p and p["mpn"] in TABLE
         }
         if dc is not None:
-            from .dc import calculate, WiringError
+            from .dc import calculate, input_gaps, WiringError
 
             r["dc_sha256"] = fingerprint(dc)
             try:
@@ -63,6 +63,8 @@ def review(data, order, report, *, cache=None, evidence=None, dc=None, **inputs)
             except WiringError as exc:
                 r["errors"].append(str(exc))
             else:
+                if gaps := input_gaps(dc):
+                    r["dc_pending"] = gaps
                 r["errors"].extend(
                     f"{row['id']} {issue}"
                     for row in r["dc"]["rows"]

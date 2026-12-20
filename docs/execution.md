@@ -48,16 +48,16 @@ DeepSeek 保留原生工具调用。设计阶段同一回复提出多项只读�
 | --- | --- |
 | `parts[].role`、`pins[].direction` | 每个器件的电路作用和每个物理脚的方向。方向由设计者声明，电气正确性另审。 |
 | `parts[].library.evidence` | 从 1 开始的工具证据序号，见 `design_progress.library_evidence`。核对同一库编号、厂家、料号、封装和物理脚号脚名。只读建议和多候选结果不能引用。 |
-| `parts[].sources` | 每条含 `url`、`section`（引脚页码字符串）和 `claim`。只接受同一器件交叉核对匹配记录中的手册和引脚页。缺证时填空数组，并用 `blockers` 指明对应位号和原因。 |
+| `parts[].sources` | 每条含 `url`、`section`（页码字符串）和 `claim`。可引用同件交叉核对匹配的手册引脚页，或知识库独立核实的资料页。仅有目录摘要时填空数组，并用 `blockers` 指明对应位号和原因。 |
 | `calculations` | 非空。每条含 `refs`、`condition`、`formula`、数值 `result`、`unit` 和 `basis`。标明数据依据或假设。独立审核不执行模型给出的公式，也不把自报数值作为复算结果。 |
 | `states`、`bench` | 都是非空数组，分别以 `requirement_ids` 覆盖全部已确认需求，不能引用其他工单。工况填 `condition` 和 `expected`，实测计划填 `method` 和 `criterion`。计划本身不能证明已实测。 |
-| `blockers` | 每条含 `refs` 和 `reason`，无阻塞时填空数组。计算与阻塞项只能引用本稿位号。附带阻塞项可提交待审，审核不得判为检查通过。 |
+| `blockers` | 每条含 `refs` 和 `reason`，新稿按 `kind` 分开填 `manual`（只缺原厂手册）、`bench`（待实测）或 `design`（设计阻塞）。无阻塞时填空数组。计算与阻塞项只能引用本稿位号。 |
 
 缺字段或引用无效时停止原提交，记录 `incomplete_submission` 和以 0 为起点的字段路径，例如 `parts.0.pins.1.direction`。保留原始响应，未生成候选。检查结果见当轮 `metrics.json` 和运行目录的 `summary.json`。桌面审核可查看旧稿缺项及设计阻塞项。完整性检查不证明计算、工况、引脚方向或来源声明符合实际。
 
 ## 独立审核与接线修订（P0-6）
 
-点「审核候选」选择当前规划下的 `run-*/design.json`。选择「否」只在本地审核。选择「是」允许原模型按错误反馈最多修订两次，每版重新审核。只缺证据时不发起修订。命令行默认只审核。
+点「审核候选」选择当前规划下的 `run-*/design.json`。若同目录有宿主提供的 `parameters.json`，桌面端会核实与原稿的绑定并复算。没有参数时保留接线审核，不能判为设计通过。选择「否」只在本地审核。选择「是」允许原模型按错误反馈最多修订两次，每版重新审核。只缺证据时不发起修订。命令行默认只审核。
 
 ```powershell
 python -B -m pcp_execution.revision --inputs <已批准目录> --run <首稿运行目录> --out <新审核目录> --repairs 2
@@ -66,6 +66,22 @@ python -B -m pcp_execution.revision --inputs <已批准目录> --run <首稿运�
 审核复查计划绑定、需求到模块及位号的映射、库记录、物理脚号脚名和网络。映射仅表示覆盖关系。夜灯识别直接灌电流、PNP 高边和 NMOS 低边驱动，按器件类型及接线推算阈值两侧极性。不能证明绝对照度、等号动作或连续边界。命令行可用 `--cache` 调用 P0-3 独立复核，`--dc` 对受支持的拓扑传入绑定首稿的 P0-4 参数。修订只允许固定物料和数值下的接线调整，保留原始参数重新计算。检查通过仍不授权工程写入。
 
 每次审核另存 `review-NN.json`。修订请求含父稿和审核指纹、错误、待核位号及提交缺项。有直流结果时，另传失败工况的输入差值、裕量、驱动状态、试算假设及来源条件。桌面按钮只用本地记录。第 52 轮的 18 个工况来自命令行显式传入的 `--dc` 参数。
+
+### 设计审核分级
+
+只有核对正式计划、提交材料、历史器件库记录和直流工况的完整审核 `revision.audit` 可返回 `DESIGN_PASS`（设计通过）。它允许准备原理图评审，仍须单独批准写入。`HOLD` 表示缺证或尚有设计阻塞，`REJECT` 表示程序发现错误。裸电气试算 `review` 和模型计算工具不签发设计通过。报告的 `stages` 分列设计、工程和实物状态，后两项在此阶段始终为未验收、未实测，`release=false`。
+
+| 依据 | 设计阶段处理 |
+| --- | --- |
+| `manual` | 独立复核的厂家记录。对无法分级或缺少相应计算模型的器件，保留原有严格核对和计算要求。 |
+| `verified_pin_table` | 知识库原厂文档中的订货记录、物理脚表与本件库记录匹配。电气条件和待实测限值见直流报告。 |
+| `library_rated` | 固定电阻、无极性电容须匹配库身份、封装和两个无极性引脚，标称值可识别，并通过各工况功耗或耐压核算。电阻标称值须与模型一致。工况中改变阻值的传感器不走此路径。直流开路模型不验证电容的滤波性能。 |
+| `parameter_reference` | LED、N 沟道 MOS 管、两类比较器和 USB-C 受电端可采用经宿主核实的参数资料。光敏电阻还需逐工况阻值，电位器还需滑动端脚号与资料一致。每个工况实际采用的器件参数都要绑定同一器件，仍要核实库脚、网络与工作裕量。 |
+| `pending` | 依据仍不足。未知器件、特殊器件及不支持的拓扑不会因名称或模型声明自动通过。 |
+
+在宿主直流文件的 `sources` 中，可把已核实的第三方资料标为 `kind: "reference"`，填写 HTTPS 网址 `url`、正整数页码 `page`、文件摘要 `sha256`、条件 `condition` 和 `component`。后者精确包含 `manufacturer`、`mpn`、`package`、`lcsc_id`。同样绑定身份的 `datasheet` 也可用于参数核对。引用键由宿主参数三元组提供。程序检查引用格式、身份和已声明的供电范围，不自动鉴定外部资料真伪或复读原文数值。假设和模型自行填写的链接不能作为第三方资料直接通过。
+
+报告的 `component_basis` 标明逐件依据，`manual_pending` 保留原厂证据缺口，`pending` 仅列仍缺器件依据的位号。仅缺手册且全部相关器件已有替代依据的条目、待实测条目进入 `deferred_checks`，实测计划保留在 `bench`。旧稿缺少分类时仅识别明确的单一缺手册说明，混合或不明原因继续列为 `design_blockers`。正确的极性报告本身不阻塞。反接、短路、错脚、额定值超限和证据冲突仍退回，缺少关键参数或不满足来源适用范围仍待核。
 
 每次尝试保存 `revision-NN/parent.json` 和原始回执。模型每次只可选择一个动作。
 
@@ -81,7 +97,7 @@ python -B -m pcp_execution.revision --inputs <已批准目录> --run <首稿运�
 python -B -m pcp_execution.reselection --inputs <已批准目录> --run <首稿目录> --audit <审核目录> --out <新目录>
 ```
 
-`limits.json` 中的 `fixed_input_offset_ceiling_V` 是所有工况中按目标方向取符号后的最小输入差。失调上界须严格低于此数，非正时仅降低失调不能保证通过。允许每档电源分别平移参考值时，对同档中需高输出的最小输入差与需低输出的最大输入差做差并除以二，最严的一组给出 `offset_ceiling_V` 和 `critical_cases`。这是原输入网络的采样必要条件，未改变标定值，也不证明连续边界。原栅压下界见 `original_min_gate_high_V`。
+`limits.json` 中的 `fixed_input_offset_ceiling_V` 是所有工况中按目标方向取符号、扣除已知偏置误差后的最小输入差。失调上界须严格低于此数，非正时仅降低失调不能保证通过。允许每档电源分别平移参考值时，对同档中需高输出的最小输入差下界与需低输出的最大输入差上界做差并除以二，最严的一组给出 `offset_ceiling_V` 和 `critical_cases`。这是原输入网络的采样必要条件，未改变标定值，也不证明连续边界。原栅压下界见 `original_min_gate_high_V`。
 
 **显式追加 `--profiles <替代件参数文件>` 会连接已配置的独立嘉立创客户端并启动原模型，可能产生费用，默认不限轮数。** 只读查库、交叉核对和试算不授予工程写入权。桌面审核仍在报告选型阻塞时停止。
 
@@ -101,6 +117,29 @@ python -B -m pcp_execution.redesign --inputs <已批准目录> --run <首稿目�
 - `propose_redesign`（提交改案）每次相对同一父稿提交完整设计和调节值。模型只引用已核实的库序号，未核实的手册须标明。参数和工况由宿主绑定，调节值按假设记录。提交字段、库证或范围不合格时反馈 `INCOMPLETE`（未进入复审），保留在 `trace`。重复同一缺项或无实质进展会停止。
 - 每份进入复审的改案单独保存为 `trial-*/`，含原提案、规范化设计、参数和复审报告。原始响应在 `trace/*/response.json`。复审有错时，模型可继续改案或用 `stop_redesign` 说明阻塞。无硬错误仍须检查待核项，`redesign_reviewed` 只表示已复审。
 - 只有整板 `checks_passed` 为真且有唯一可测的比较器时，才从同一份设计字节独立生成错脚和交换输入两个副本，分别复审并重新读取原始内容验证恢复。隔离样例通过只验证程序。未提供 `--cache <证据缓存目录>` 时不启动动态器件复验。夜灯方向检查仍缺等号和标定证明，有限工况不能替代连续阈值验收。所有改案保持 `release=false`，不写工程。
+
+### 器件知识库与设计级验收
+
+以下为主仓根目录下的命令。第一条默认只读，显式加 `--fetch` 时按已批准候选中待核的嘉立创编号请求 JLCPCB 公开目录。第二条实际调用原模型并可能计费，另存修订。第三条仅在本地重新验收，输出目录须为新目录。
+
+```powershell
+python -B -m pcp_execution.catalog --inputs <批准目录> --run <候选运行目录> --dc <本稿参数>
+python -B -m pcp_execution.evidence_revision --inputs <批准目录> --run <父稿运行目录> --dc <父稿参数> --out <新目录>
+python -B -m pcp_execution.qualification --inputs <批准目录> --run <修订运行目录> --dc <修订参数> --tolerance 0.01 --trim-tolerance 0.10 --out <新目录>
+```
+
+- 目录快照保存在 `v2-evidence/catalog`。按编号、厂家、完整料号与封装复查，读取时重新验证页面哈希和属性表。模型只接收已查到同件的结构化资料。目录测试点与典型值不能作保证上限。目录变化与已有核实记录冲突时停止覆盖。复核来源在 `reviewed/`，`pdf` 校验原文件，`web_extract` 校验本地摘录，后者的摘要不代表整个网页。可引用已核实的资料页和经解析匹配的引脚页。TI 共用编号表同时校验订货行、系列、列出的型号、封装图和物理脚。USB-C 触点计数冲突必须另有核实记录。
+- 补证修订可用 `--references` 附资料说明，用 `--lookup` 追加同一计划和模型的已核库回执。只有原始响应以长度截断时，才可用 `--resume <先前修订目录>` 恢复该路径的工具记录。DeepSeek 补证修订使用低推理强度及 98,304 词元输出上限，未设总轮数。模型自行提交完整电路。宿主通过 `bind_profiles` 按完整身份绑定参数，按原始接线复算。试验参数与独立来源均须留档。
+- `qualification` 针对高侧固定电阻、接地光敏电阻、反相端独立电位器、开漏输出经无分支电阻串反馈到同相端的拓扑。用两种输出状态的保守边界、偏置和失调核对切换方向。每个工况声明 `illuminance_lx` 和 `direction`（`up` 或 `down`）。光敏来源提供 `r10_ohm` 及 `gamma` 区间。按各板一次标定检查全部端点，推导给定幂律下的静态裕量，再生成同源错脚与输入交换副本并核验恢复。设计审核、静态裕量、端点复算和反例须同时通过才有 `qualified=true`，始终 `release=false`。该路径不证明噪声、温漂或光反馈条件下的实际稳定性。
+- 对早先仅因 `parts.N.sources` 失败的完整提交，验收入口会复验工单、原模型回执、历史工具证据、父稿和反馈绑定，重新调用提交校验。截断、错件、缺字段或页码仍无据的提交不能通过。原运行目录保持不变。
+
+本机验收重放直接使用原模型运行目录。依赖本机知识库和同版审批记录。更改 `--out` 可另存结果。
+
+```powershell
+$evidence = "evidence/p0/catalog-20261219"
+$inputs = "orders/lamp-24-25-20261218/plan-85133995b279433d9247fcd236a0eb34"
+python -B -m pcp_execution.qualification --inputs $inputs --run "$evidence/run3/candidate" --dc "$evidence/qualification-parameters.json" --tolerance 0.01 --trim-tolerance 0.10 --out "$evidence/recheck-$([guid]::NewGuid().ToString('N'))"
+```
 
 ## 嘉立创器件库只读查询（P0-1）
 
@@ -160,7 +199,19 @@ python -B -m pcp_execution.review @inputs --evidence first-review.json --out rep
 
 ## 通用直流计算（P0-4）
 
-沿用上节的审批输入，给 `pcp_execution.review` 或 `pcp_execution.agent --circuit` 加 `--dc parameters.json`。不使用动态器件复验时省略 `--cache` 和 `--evidence`。Python 入口为 `review(..., dc=参数对象)` 或 `CircuitTask(project, dc=参数对象)`。已有注册工具只接受 `calculate_circuit({"target":"current_design"})`，返回检查项的最小裕量、峰值供电电流、失败工况数和报告指纹。模型不能指定参数文件、计算结果或放行状态。参数指纹纳入任务恢复校验。
+沿用上节的审批输入，给 `pcp_execution.review` 或 `pcp_execution.agent --circuit` 加 `--dc parameters.json`。不使用动态器件复验时省略 `--cache` 和 `--evidence`。Python 入口为 `review(..., dc=参数对象)` 或 `CircuitTask(project, dc=参数对象)`。注册工具 `calculate_circuit({"target":"current_design"})` 返回检查项的最小裕量、峰值供电电流、失败工况数、缺证工况和报告指纹。模型不能指定参数文件、计算结果或放行状态。参数指纹纳入任务恢复校验。
+
+### 逐板标定与防闪烁预算
+
+下列命令实际请求 DeepSeek 并计费。工单目录中须有唯一的 `requirements.json` 或 `requirements-*.json`。每次另存请求、原始响应、工具记录与用量，电路审核默认不限轮数。原稿与参数只读。
+
+```powershell
+python -B -m pcp_execution.agent --circuit --inputs <已批准目录> --design <设计文件> --dc <本稿参数文件> --out <审核目录>
+```
+
+- 直流审核返回 HOLD 且含电位器时，模型可调用 `screen_calibration`。模型给出相对偏差 `tolerance` 和依据 `basis`，仅作灵敏度假设。PCP 从比较器输入沿电阻网络找到固定电阻，排除工况覆盖阻值的器件、供电轨另一侧和输出负载。遍历各电阻独立的正负偏差组合，对每组求全部工况共用的调节区间。在区间中点固定一次，再独立复算该组全部工况。无可用区间时 `trimmed_failed` 为 `null`，不能按零错误处理。限单个空载电位器、两种输出目标、各工况共用原设定。超过 65,536 个组合与工况的乘积时返回不支持，不截断抽样。
+- `screen_stability` 只读取刚才的试算。全部组合调节后均通过时，汇总共用区间、最差组合和最小极性裕量 M。假设对称迟滞全宽 H、输入端峰值扰动 N，避免扰动横跨两个阈值需要 H > 2N，保住两端动作需要 H/2 + N < M。因此必须有 N < M/2。该条件只用于估算剩余预算。未计入的偏置、漂移等误差会占用裕量，程序不据此推定电路已有迟滞或稳定无闪烁。
+- 两项工具保留原审核状态和缺证项。`record_review` 只能记录上一工具的状态。工况、器件、实物证据和批准版本均不变。每步的 `evidence.json` 可通过 `pcp_execution.agent_runtime.restore` 按同版输入离线重算。
 
 提供 `--dc` 时，审核在复核获批规划、读取引脚后按参数表计算，不取候选的文字公式、自报结果和状态。未提供时保留历史样板的审核和回放。两条路径都没有放行权。参数表由宿主独立提供，不能从模型回答直接复制。可运行示例见 `tests/test_dc.py` 中的 `fixture()` 和本机 `evidence/p0-4/synthetic-parameters.json`。
 
@@ -170,7 +221,14 @@ python -B -m pcp_execution.review @inputs --evidence first-review.json --out rep
 - `sources` 按来源 ID 记录 `kind` 和非空的 `condition`。假设用 `assumption`，手册用 `datasheet`，还需 HTTPS 的 `url`、正整数 `page` 和文件 `sha256`。程序检查引用和格式，未自动核实原文数值或适用条件。器件引脚证据仍走 P0-3。
 - `models` 按位号给出 `kind`、角色到物理脚号字符串的 `pins`、可选的独立悬空脚号数组 `nc`、完整 `params`。网络只从设计里的物理脚号取得。每个参数用三元组，例如 `"resistance":[220,"ohm","bench"]`。字段及单位见 `pcp_execution/dc.py` 的 `ROLES`、`UNITS`。电压相对于电源回线，电流用 A、功率用 W。变阻器的滑动端与 b 端同网，提供有效阻值。
 - `cases` 为非空工况列表。每项填写唯一的 `id` 和来源 ID `source`，有比较器时必须给布尔值 `expect_high`。可用 `overrides` 按位号和参数名覆盖三元组，逐点给出供电、传感电阻、容差或压降组合。每个工况都从基础参数重新开始。
-- 报告 `dc.inputs` 保留全部输入，`dc.rows` 记录节点电压、输入差值、驱动电平、各项裕量、功耗及问题。极性裕量按期望方向扣除失调上界，等于零或落入失调区间时不能判定状态。缺来源、错单位、旧版、浮空矩阵或不支持的拓扑返回 `unsupported`，接线冲突或工况越界列入 `errors`。保留已有器件错误，整板始终为 HOLD 或 REJECT。
+- 报告 `dc.inputs` 保留全部输入，`dc.rows` 记录节点电压、输入差值、驱动电平、各项裕量、功耗及问题。缺来源、错单位、旧版、浮空矩阵或不支持的拓扑返回 `unsupported`，接线冲突或工况越界列入 `errors`。保留已有器件错误，整板始终为 HOLD 或 REJECT。
+
+### 比较器输入误差与供电条件
+
+两类比较器均可在基础参数中填写 `input_bias_max`（每个工作输入脚的偏置电流绝对上界，单位 A），再按工况覆盖。它和 `offset_max` 各自引用的来源需声明 `supply_range_V`，以两个数给出闭区间，单位 V。不同适用条件应分开引用。程序按每个工况最终生效的电压和来源核对范围，不从条件文本推断数值。假设仍按假设记录。
+
+- 按实际电阻网络求两个输入的电压响应，含输入间耦合和电位器滑动端的等效电阻。允许两脚电流方向独立变化。`bias_error_V` 是差分偏移上界，`input_error_V` 再加上失调上界。极性裕量和选型失调上限均预留偏置误差，落入总误差区间或恰在边界时输出不确定。共模范围按两脚各自的最坏偏移检查。节点标称电压、电源电流和功耗仍按输入空载计算。
+- 缺偏置参数、缺适用电压范围或电压超范围时保留条件试算。审核报告的 `dc_pending` 按参数、来源和电压列出受影响的工况，计算工具与修订反馈的 `dc.pending` 同步返回。未补齐前不能通过独立审核或替代件筛选。只有缺证时不发起接线修订。旧参数仍能回放，不能据此证明低压性能、动态稳定性或标定结果。
 
 ### 计算边界
 
@@ -179,7 +237,7 @@ python -B -m pcp_execution.review @inputs --evidence first-review.json --out rep
 - `usb_c_sink`（USB-C 受电端）使用 `VBUS`、`GND`、`EH` 三组物理脚号数组和独立的 `CC1`、`CC2` 脚号。支持电源脚同网、地和屏蔽脚同网、两个配置脚各自经一只电阻接地。按外部配置脚电压不超过板上电源电压筛查下拉功耗，不计入板上供电电流，不模拟插入或协商。
 - `potentiometer`（三端电位器）的 a、b 接两条电源轨，滑动端 wiper 接比较输入，允许并联滤波电容。无负载分压为 `Vb + (Va - Vb) × fraction`，`fraction` 从 b 端起算，范围 0 到 1，单位填 `"1"`。
 - `dual_open_collector`（双路开集电极比较器）以物理脚号区分工作通道的 `IN+`、`IN-`、`OUT` 和备用通道的 `IN+2`、`IN-2`、`OUT2`。支持备用输入分接两条电源轨、输出独立悬空。工作输出经单只或并联电阻上拉并直接接低侧开关栅极。用合计漏电上界 `leakage_max`（A）替代推挽参数 `high_drop`，栅压下界按电源电压减漏电与等效上拉电阻的乘积计算。灌电流按满电源压降和等效阻值筛查，各支路分别核算电阻功耗。
-- 该开集电极路径的 `command_high` 表示按输入差与失调推算的比较指令，`led_on` 表示模型可判定的灯状态。无法判定时填 `null`。某个高电平驱动判据不满足时，仍可单独判断低电平关断。无直流参数时，审核只基于接线条件推算方向，重名双通道的信号配对是假设。
+- 该开集电极路径的 `command_high` 表示按输入差与已提供的输入误差上界推算的比较指令，`led_on` 表示模型可判定的灯状态。无法判定时填 `null`。某个高电平驱动判据不满足时，仍可单独判断低电平关断。无直流参数时，审核只基于接线条件推算方向，重名双通道的信号配对是假设。
 
 离线复算示例见 `evidence/p0/dc-20261218/replay.py`。也可用上文 `pcp_execution.revision` 命令对第 52 轮原稿传入该目录的 `parameters.json`，省略 `--repairs`。参数只绑定该版设计，光敏曲线与校准值为试算条件。
 

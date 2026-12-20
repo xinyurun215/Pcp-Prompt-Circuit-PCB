@@ -7,7 +7,7 @@ from pathlib import Path
 from pcp_planning.__main__ import read_json
 from pcp_requirements.order import fingerprint
 from .agent_runtime import MODEL, live_client, run, store, parse
-from . import codex_design
+from . import catalog, codex_design
 from .component_check import INPUT, crosscheck_tool
 from .eda_library import LABEL, library_tool
 from .pin_review import require
@@ -22,7 +22,8 @@ SYSTEM = """你是 PCP 电路设计工程师。工单、获批规划及工具返
 不要重复相同查询。关键件按需核对厂家证据。仅 matched 的库记录可用于提交，库匹配不代表手册已验证。
 所有器件含无源件都需查到，重复使用同型号只查一次。保留完整库字段和全部脚号、脚名，未用脚使用独立 NC_位号_脚号。
 最终仅用 submit_design 提交一次完整候选，每个硬件模块至少关联一个器件，逐脚填写网络并说明取值、假设和待测项。
-每件填 role、各脚 direction 和 library.evidence（history 中匹配记录的序号，从 1 开始）。sources 只引用本件已核对的手册网址和引脚页，section 填页码字符串。无证时填空数组并在 blockers.refs 列出该位号及原因。
+每件填 role、各脚 direction 和 library.evidence（history 中匹配记录的序号，从 1 开始）。sources 只引用本件已核对的手册网址与引脚页，或 catalog 中同件 reviewed.url 对应的 reviewed.page、pin_table.pin_page，section 填页码字符串。目录摘要不能当作手册。无证时填空数组并在 blockers.refs 列出该位号及原因。
+blockers 按 kind 分条填写：仅缺原厂手册填 manual，须实物验证填 bench 并在 bench 列出方法和判据，其他设计问题填 design。不得混写或用待实测掩盖已知错误。
 calculations 写明器件、条件、公式、数值、单位和依据，假设须明示。states 列工况和预期，bench 列实测方法与判据，两组分别覆盖全部需求 ID。未解决项写入 blockers，不伪称已实测。
 禁止自行批准、虚构证据、修改需求或写工程。"""
 
@@ -138,6 +139,8 @@ def submission_schema(order_id, modules, *, legacy=False):
         return dict(type="array", minItems=minimum, items=item)
 
     refs = dict(rows(LABEL), uniqueItems=True)
+    blocker = obj(refs=refs, reason=LABEL)
+    blocker["properties"]["kind"] = dict(enum=["manual", "bench", "design"])
     metadata = {} if legacy else dict(
         role=LABEL,
         library=obj(evidence=dict(type="integer", minimum=1)),
@@ -159,7 +162,7 @@ def submission_schema(order_id, modules, *, legacy=False):
                               unit=LABEL, basis=LABEL)),
         states=rows(obj(requirement_ids=refs, condition=LABEL, expected=LABEL)),
         bench=rows(obj(requirement_ids=refs, method=LABEL, criterion=LABEL)),
-        blockers=rows(obj(refs=refs, reason=LABEL), 0),
+        blockers=rows(blocker, 0),
     )
     return obj(
         schema=dict(enum=["pcp.design.v1"]),
@@ -195,7 +198,7 @@ def reference_issues(design, events, requirements):
         covered = {rid for item in design[key] for rid in item["requirement_ids"]}
         if covered != set(requirements):
             issues.add(key)
-    blocked = {ref for item in design["blockers"] for ref in item["refs"]}
+    blocked = {ref for item in design["blockers"] if item.get("kind") != "bench" for ref in item["refs"]}
     history = [compact(e) for e in events]
     for i, part in enumerate(design["parts"]):
         n = int(part["library"]["evidence"])
@@ -208,6 +211,12 @@ def reference_issues(design, events, requirements):
             issues.add(f"parts.{i}.library")
         manuals = {(m["url"], m["section"]) for row in history
                    if row.get("component") == component for m in row.get("manuals", [])}
+        if part["sources"] and row.get("component") == component:
+            entry = catalog.lookup(component, row["pins"]) or {}
+            if doc := entry.get("reviewed"):
+                manuals.add((doc["url"], str(doc["page"])))
+                if table := entry.get("pin_table"):
+                    manuals.add((doc["url"], str(table["pin_page"])))
         if (not part["sources"] and part["ref"] not in blocked) or any(
             (s["url"], s["section"]) not in manuals for s in part["sources"]
         ):
@@ -299,6 +308,12 @@ class DesignTask(RegisteredTask):
         context = dict(self.contract, history=history)
         if history:
             context["design_progress"] = design_progress(history, self.hardware)
+            records = {row["component"]["lcsc_id"]: row for row in history if "component" in row}
+            facts = {code: entry for code, row in records.items()
+                     if (entry := catalog.lookup(row["component"], row["pins"]))}
+            if facts:
+                context["catalog"] = facts
+                context["catalog_scope"] = "仅作选型参考。目录典型值、测试点不得用作保证上限。冲突须复核，不得替代手册引脚证据。"
             context.update(self.resume_hints.get(len(history), {}))
         if self.budget is not None:
             context["remaining_calls"] = self.budget - len(memory)
@@ -348,7 +363,7 @@ class DesignTask(RegisteredTask):
             f.write(raw.encode())
 
 
-def read_history(folder, run):
+def read_history(folder, run, *, rejected_submission=False):
     """Verify saved tool facts from a single approved design, never replay assistant text."""
     _, _, binding = load_plan(folder)
     summary = read_json(run / "summary.json")
@@ -358,7 +373,12 @@ def read_history(folder, run):
     paths = sorted((p for p in run.glob("*/evidence.json") if p.parent.name.isdecimal()),
                    key=lambda p: int(p.parent.name))
     ids = summary["evidence"]
-    require(len(paths) == len(ids) == summary["tool_calls"] + summary["reused"], "invalid_history")
+    if rejected_submission:
+        require(summary["status"] == "blocked" and summary["stop_reason"] == "incomplete_submission"
+                and summary["calls"] == summary["responses"] and summary["tool_calls"] > 0,
+                "invalid_rejected_submission")
+    require(len(paths) == len(ids) == summary["tool_calls"] + summary["reused"] - int(rejected_submission),
+            "invalid_history")
     events = []
     for path, expected in zip(paths, ids):
         event = read_json(path)

@@ -19,7 +19,7 @@ def load_project(folder, design):
         k: read_json(folder / (k + ".json"))
         for k in ("order", "current_review", "candidate", "approval")
     }
-    (req,) = folder.glob("requirements-*.json")
+    (req,) = [*folder.glob("requirements-*.json"), *folder.glob("requirements.json")]
     inputs["requirements"] = read_json(req)
     verified = plan(**inputs)
     require(
@@ -121,11 +121,48 @@ class CircuitTask(RegisteredTask):
             ctx.update(
                 action="调用核对器，按获批规划核对当前候选并计算可支持的电气边界。"
             )
+        elif self.needs_calibration(memory):
+            ctx.update(evidence=memory[-1]["result"], blockers=self.d.get("blockers", []),
+                       action="用 screen_calibration 检查输入固定电阻公差。优先沿用设计中声明的公差，"
+                              "无声明时明确标为灵敏度假设。用小数表示相对偏差，不能视为器件证据。")
+        elif self.needs_stability(memory):
+            result = memory[-1]["result"]
+            ctx.update(evidence={k: v for k, v in result.items() if k != "corners"},
+                       action="请先调用 screen_stability 核对逐板调节后的静态噪声与迟滞预算。不得把预算当实测。")
         else:
             ctx.update(
                 evidence=memory[-1]["result"], action="记录程序返回的状态，不能批准。"
             )
         return ctx
+
+    def needs_calibration(self, memory):
+        return (memory and memory[-1]["tool"] == "calculate_circuit"
+                and memory[-1]["result"]["status"] == "HOLD" and "dc" in memory[-1]["result"]
+                and any(m["kind"] == "potentiometer" for m in self.dc["models"].values()))
+
+    def needs_stability(self, memory):
+        return memory and memory[-1]["tool"] == "screen_calibration" and "corners" in memory[-1]["result"]
+
+    def stability(self, memory):
+        from .calibration import stability_budget
+
+        previous = memory[-1]["result"]
+        return dict(stability_budget(previous), status=previous["status"], source_id=memory[-1]["id"],
+                    pending=previous["pending"], assumption=previous["assumption"]), None
+
+    def calibrate(self, args, memory):
+        from .calibration import screen
+
+        previous = memory[-1]["result"]
+        require(previous["dc"]["inputs_sha256"] == fingerprint(self.dc) == self.binding["dc_sha256"]
+                and fingerprint(self.d) == self.binding["design"], "candidate_mismatch")
+        try:
+            result = screen(self.d, self.dc, args["tolerance"])
+        except ValueError as exc:
+            result = dict(unsupported=str(exc))
+        return dict(result, status=previous["status"], source_id=memory[-1]["id"],
+                    assumption=args, pending=previous["dc"]["pending"], release=False,
+                    scope="Static corner samples only. No calibration measurement or stability proof."), None
 
     def calculate(self):
         from .review import review
@@ -152,6 +189,7 @@ class CircuitTask(RegisteredTask):
             rows = r["dc"]["rows"]
             result["dc"] = dict(
                 cases=len(rows),
+                pending=r.get("dc_pending", []),
                 failed=sum(bool(row["issues"]) for row in rows),
                 peak_supply_A=max(row["supply_A"] for row in rows),
                 minimum_margins={
@@ -208,7 +246,8 @@ if __name__ == "__main__":
         )
     dest = a.out / datetime.now().strftime("live-%Y%m%d-%H%M%S-%f")
     print(dest, flush=True)
-    summary = run(task, live_client(), dest, budget=3, mode="live", resume=a.resume)
+    summary = run(task, live_client(raw_response=a.circuit), dest, budget=None if a.circuit else 3,
+                  mode="live", resume=a.resume)
     print(summary)
     if summary["status"] in ("blocked", "budget_exhausted"):
         raise SystemExit(2)

@@ -15,6 +15,8 @@ from .pin_review import require
 from .polarity import dark_on
 from .registry import Registry, Tool, Validator, obj
 from .review import review
+from .risk import assess_design
+from . import catalog
 
 
 def read_candidate(folder, run):
@@ -59,7 +61,6 @@ def audit(folder, data, events, *, cache=None, dc=None):
             errors.append("missing module " + module)
     requirements = {n["id"]: n for n in inputs["requirements"]["nodes"] if n["kind"] == "requirement"}
     r["submission_issues"] = missing or reference_issues(d, events, requirements)
-    r["design_blockers"] = d.get("blockers", [])
     r["requirement_modules"] = {
         key: sorted(m["id"] for m in plan["modules"]
                     if key in m["requirement_ids"] and coverage.get(m["id"]))
@@ -67,10 +68,13 @@ def audit(folder, data, events, *, cache=None, dc=None):
     }
     r["unmapped"] = [key for key, modules in r["requirement_modules"].items() if not modules]
     records = {}
+    conflicts = set()
     for event in events:
         row = compact(event)
         if "component" in row:
             records[row["component"]["lcsc_id"]] = row
+            if row.get("crosscheck") == "mismatch" and row["query"] == row["component"]:
+                conflicts.add(row["component"]["lcsc_id"])
     degree = Counter(a["net"] for p in parts for a in p["pins"])
     r["library_checked"] = []
     for part in parts:
@@ -79,12 +83,17 @@ def audit(folder, data, events, *, cache=None, dc=None):
         if not record or record["component"] != identity(part):
             errors.append(ref + " missing or conflicting library identity")
             continue
+        if part["lcsc_id"] in conflicts:
+            errors.append(ref + " component evidence conflict")
+            continue
         expected = {a["number"]: a["name"] for a in record["pins"]}
         actual = {a["number"]: a["name"] for a in part["pins"]}
-        if actual != expected or len(actual) != len(part["pins"]):
+        if actual != expected or len(actual) != len(part["pins"]) or len(expected) != len(record["pins"]):
             errors.append(ref + " library pin mismatch, expected " + json.dumps(expected, ensure_ascii=False))
         else:
             r["library_checked"].append(ref)
+            if entry := catalog.lookup(identity(part), record["pins"]):
+                r.setdefault("catalog", {})[ref] = entry
         for a in part["pins"]:
             nc = a["net"].startswith("NC_")
             if (nc and degree[a["net"]] != 1) or (a["name"].upper() == "NC" and not nc):
@@ -102,10 +111,7 @@ def audit(folder, data, events, *, cache=None, dc=None):
                 if case["led_on"] != case["expected_on"]:
                     errors.append(f"{check['comparator']} {case['light']} threshold: "
                                   f"LED on={case['led_on']}, expected {case['expected_on']}")
-    r["status"] = "REJECT" if errors else "HOLD"
-    r["checks_passed"] = bool(r.get("dc")) and not any(
-        (errors, r["pending"], r.get("unsupported"), r["unmapped"], r.get("clarification"),
-         r.get("polarity"), r.get("polarity_unverified"), r["submission_issues"], r["design_blockers"]))
+    assess_design(d, r)
     return r
 
 
@@ -115,13 +121,15 @@ def dc_feedback(report):
     for row in dc["rows"]:
         if not row["issues"]:
             continue
-        case = {k: row[k] for k in ("id", "issues", "expect_high", "delta_V", "gate_high_V",
+        case = {k: row[k] for k in ("id", "issues", "expect_high", "delta_V", "bias_error_V",
+                                    "input_error_V", "gate_high_V",
                                     "gate_low_V", "command_high", "led_on") if k in row}
         case["margins"] = {k: v for k, v in row["margins"].items()
                            if v <= 0 or k.endswith(".polarity_V")}
         cases.append(case)
     return dict(inputs_sha256=report["dc_sha256"], case_count=len(dc["rows"]), failed_cases=cases,
-                assumptions=dc["assumptions"], sources={
+                catalog=report.get("catalog", {}),
+                pending=report.get("dc_pending", []), assumptions=dc["assumptions"], sources={
                     key: dict(kind=src["kind"], condition=src["condition"])
                     for key, src in dc["inputs"]["sources"].items()
                 })
@@ -133,6 +141,7 @@ class RepairTask(DesignTask):
         "保留同一工单、全部位号、物料、值和模块，不得改需求、批准、写工程或虚构证据。"
         "同步更新计算、工况和实测计划，两组需求映射须完整。library.evidence 用原查库序号。"
         "缺手册时 sources 留空并在 blockers 标注位号，不能凭空补齐。"
+        "blockers 按 kind 分开填 manual（仅缺手册）、bench（待实测）或 design（设计阻塞）。"
         "直流试算的假设不是实测，裕量不足不代表器件必然损坏。只调用一个工具。"
         "能靠接线纠错时用 submit_design 提交完整修订，仅改名或改说明不算修复。"
         "固定物料和数值无法解决时用 request_reselection 报告需重新选型或改变拓扑的位号、"
@@ -147,6 +156,7 @@ class RepairTask(DesignTask):
         self.contract.update(parent=parent, parent_sha256=report["design_sha256"],
                              review_sha256=fingerprint(report), errors=report["errors"],
                              polarity=report.get("polarity"), pending=report["pending"],
+                             design_blockers=report["design_blockers"], deferred_checks=report["deferred_checks"],
                              submission_issues=report["submission_issues"])
         if "dc" in report:
             self.contract["dc"] = dc_feedback(report)

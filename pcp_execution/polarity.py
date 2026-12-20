@@ -61,6 +61,8 @@ def dark_on(parts):
                 continue
             channel = label[3:].strip()
             pos, neg = (f"IN {channel}+", f"IN {channel}-") if channel else ("+IN", "-IN")
+            if channel and pos not in pins:
+                pos, neg = f"IN{channel}+", f"IN{channel}-"
             if pos in pins and neg in pins:
                 channels.append((part["ref"], pins[pos], pins[neg], out, pins))
     ref, plus, minus, out, pins = one(channels)

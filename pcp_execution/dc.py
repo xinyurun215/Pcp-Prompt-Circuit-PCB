@@ -53,6 +53,7 @@ UNITS["usb_c_sink"] = UNITS["supply"]
 UNITS["potentiometer"] = dict(UNITS["resistor"], fraction="1")
 UNITS["dual_open_collector"] = dict(UNITS["comparator"], leakage_max="A")
 del UNITS["dual_open_collector"]["high_drop"]
+COMPARATORS = {"comparator", "dual_open_collector"}
 
 
 def validate_sources(sources):
@@ -64,9 +65,15 @@ def validate_sources(sources):
             and src["condition"].strip(),
             "missing source condition",
         )
-        if src["kind"] == "datasheet":
+        if "supply_range_V" in src:
+            bounds = src["supply_range_V"]
+            require(isinstance(bounds, list) and len(bounds) == 2
+                    and all(type(x) in (int, float) and math.isfinite(x) for x in bounds)
+                    and 0 <= bounds[0] <= bounds[1], "invalid source supply_range_V")
+        if src["kind"] in ("datasheet", "reference"):
             require(
                 src["url"].startswith("https://")
+                and (src["kind"] != "reference" or isinstance(src.get("component"), dict))
                 and type(src["page"]) is int
                 and src["page"] > 0
                 and re.fullmatch("[0-9a-f]{64}", src["sha256"]),
@@ -85,6 +92,8 @@ def parameters(models, sources, overrides):
     for ref, model in models.items():
         fields = UNITS[model["kind"]]
         base = model["params"]
+        if model["kind"] in COMPARATORS and "input_bias_max" in base:
+            fields = dict(fields, input_bias_max="A")
         changes = overrides.get(ref, {})
         require(
             base.keys() == fields.keys() and changes.keys() <= fields.keys(),
@@ -119,6 +128,34 @@ def parameters(models, sources, overrides):
                 ref + " invalid drive limits",
             )
     return values
+
+
+def input_gaps(dc):
+    """Check effective sources separately from the reproducible DC calculation."""
+    models = dc["models"]
+    comp = next((r for r, m in models.items() if m["kind"] in COMPARATORS), None)
+    supply = next(r for r, m in models.items() if m["kind"] in ("supply", "usb_c_sink"))
+    gaps = {}
+    for case in dc["cases"]:
+        overrides = case.get("overrides", {})
+        voltage = overrides.get(supply, {}).get("voltage", models[supply]["params"]["voltage"])[0]
+        for ref, model in models.items():
+            params = model["params"] | overrides.get(ref, {})
+            for key, (_, _, source) in params.items():
+                src = dc["sources"][source]
+                bounds = src.get("supply_range_V")
+                required = ref == comp and key in ("offset_max", "input_bias_max")
+                if not required and (not bounds or src["kind"] == "assumption"):
+                    continue
+                if bounds and bounds[0] <= voltage <= bounds[1]:
+                    continue
+                reason = "outside_supply_range" if bounds else "missing_supply_range"
+                gaps.setdefault((ref, key, source, voltage, reason), []).append(case["id"])
+            if ref == comp and "input_bias_max" not in params:
+                missing = (ref, "input_bias_max", None, voltage, "missing_input_bias_max")
+                gaps.setdefault(missing, []).append(case["id"])
+    return [dict(parameter=f"{ref}.{key}", source=source, supply_V=voltage, reason=reason, cases=ids)
+            for (ref, key, source, voltage, reason), ids in gaps.items()]
 
 
 class WiringError(ValueError):
@@ -158,9 +195,20 @@ def topology(parts, models):
             len(numbers) == len(set(numbers)) and set(numbers) == pins.keys(),
             ref + " physical pin mismatch",
         )
-        if kind in ("nmos", "comparator", "dual_open_collector", "led"):
+        if kind == "dual_open_collector":
+            for role, number in roles.items():
+                symbol = norm(names[number])
+                base = role.removesuffix("2")
+                channel = "2" if role.endswith("2") else "1"
+                allowed = {norm(base)}
+                if base in ("IN+", "IN-", "OUT"):
+                    allowed.add(base[:2]+channel+base[2:] if base != "OUT" else "OUT"+channel)
+                elif base == "V-":
+                    allowed.add("GND")
+                require(symbol in allowed, ref + " pin role conflict")
+        elif kind in ("nmos", "comparator", "led"):
             require(
-                all(norm(names[n]) == norm(k.removesuffix("2")) for k, n in roles.items()),
+                all(norm(names[n]) == norm(k) for k, n in roles.items()),
                 ref + " pin role conflict",
             )
         unused.extend(pins[n] for n in m.get("nc", []))
@@ -228,7 +276,7 @@ def topology(parts, models):
             connected(sum(net == node for _, pins in parts for net in pins.values()) == 2,
                       "USB CC branch must be independent")
             cc_loads.append(take(node, lo))
-    gate_r = pull = series = pull_up = None
+    gate_r = pull = series = pull_up = feedback = None
     if fet:
         require(comp and led, "expected comparator and LED for low-side stage")
         _, gate, source, drain = fet
@@ -239,6 +287,19 @@ def topology(parts, models):
         if spare:
             connected(gate == out, "open collector must drive the gate directly")
             pull_up = take(hi, out, parallel=True)
+            if any(out in pair for pair in resistors.values()):
+                node, feedback = out, []
+                while node not in (plus, minus):
+                    choices = [r for r, pair in resistors.items() if node in pair]
+                    require(len(choices) == 1 and node not in rails, "branched feedback path")
+                    feedback.append(choices[0])
+                    ends = resistors.pop(choices[0])
+                    node = ends[1] if ends[0] == node else ends[0]
+                    if node not in (plus, minus):
+                        require(sum(net == node for _, pins in parts for net in pins.values()) == 2,
+                                "loaded feedback path")
+                connected(node != minus, comp[0] + ".polarity: feedback to inverting input")
+                require(pot and pot[3] == minus and plus not in rails, "unsupported feedback reference")
         elif gate != out:
             gate_r = take(out, gate)
         if not spare and (gate_r or any(set(e) == {gate, lo} for e in resistors.values())):
@@ -274,14 +335,15 @@ def topology(parts, models):
     )
     connected(hi in bias or led or comp, "open supply")
     connected(lo in bias or led or comp, "open return")
-    return supply, hi, lo, resistors, caps, comp, fet, led, gate_r, pull, series, pull_up, pot, cc_loads
+    return supply, hi, lo, resistors, caps, comp, fet, led, gate_r, pull, series, pull_up, feedback, pot, cc_loads
 
 
-def solve(hi, lo, voltage, resistors, params):
+def solve(hi, lo, voltage, resistors, params, inputs):
     known = {hi: voltage, lo: 0.0}
+    response = np.zeros((2, 2))
     nodes = sorted({n for pair in resistors.values() for n in pair} - known.keys())
     if not nodes:
-        return known
+        return known, response
     index = {n: i for i, n in enumerate(nodes)}
     A = np.zeros((len(nodes), len(nodes)))
     b = np.zeros(len(nodes))
@@ -298,14 +360,22 @@ def solve(hi, lo, voltage, resistors, params):
                 A[i, index[y]] -= g
     require(np.linalg.cond(A) < 1e12, "floating or ill-conditioned DC network")
     known.update(zip(nodes, np.linalg.solve(A, b).tolist()))
-    return known
+    if inputs:
+        # Unit currents into each input. Rails are stiff, the wiper is handled separately.
+        ports = np.zeros((len(nodes), 2))
+        for i, node in enumerate(inputs):
+            if node in index:
+                ports[index[node], i] = 1
+        response = ports.T @ np.linalg.solve(A, ports)
+    return known, response
 
 
 def operating_point(network, p, case):
     (supply, hi, lo, resistors, caps, comp, fet, led, gate_r, pull, series,
-     pull_up, pot, cc_loads) = network
+     pull_up, feedback, pot, cc_loads) = network
     vs = p[supply]["voltage"]
-    v = solve(hi, lo, vs, resistors, p)
+    inputs = comp[3:5] if comp and (feedback or "input_bias_max" in p[comp[0]]) else None
+    v, response = solve(hi, lo, vs, resistors, p, inputs)
     issues, power, margins = [], {}, {}
     row = dict(id=case["id"], nodes_V=v, power_W=power, margins=margins, issues=issues)
 
@@ -325,35 +395,64 @@ def operating_point(network, p, case):
     if pot:
         ref, a, b, wiper = pot
         v[wiper] = v[b] + (v[a] - v[b]) * p[ref]["fraction"]
+        if inputs:
+            i = inputs.index(wiper)
+            fraction = p[ref]["fraction"]
+            response[i, i] = ohms(ref) * fraction * (1 - fraction)
         dissipate(ref, vs**2 / ohms(ref))
         total += vs / ohms(ref)
+    feedback_current = 0.0
+    if feedback:
+        # A passive input divider has a Thevenin equivalent. Bound the two possible
+        # output states by the rails, including the worst state before each transition.
+        plus = comp[3]
+        z = float(response[0, 0])
+        resistance = math.fsum(ohms(r) for r in feedback)
+        gain = z / (resistance + z)
+        lower = v[plus] * (1 - gain)
+        upper = lower + vs * gain
+        feedback_current = vs / resistance
+        for ref in feedback:
+            dissipate(ref, feedback_current**2 * ohms(ref))
+        row.update(feedback_low_V=lower, feedback_high_V=upper, feedback_ohm=resistance)
     for ref in cc_loads:
         # External CC source, screened at a full-rail drop, not a VBUS load.
         dissipate(ref, vs**2 / ohms(ref))
     for ref, (a, b) in resistors.items():
         drop = v[a] - v[b]
-        dissipate(ref, drop**2 / ohms(ref))
+        dissipate(ref, vs**2 / ohms(ref) if feedback else drop**2 / ohms(ref))
         if hi in (a, b):
             total += abs(drop) / ohms(ref)
     for ref, (a, b) in caps.items():
-        check(ref + ".voltage_V", p[ref]["voltage_max"] - abs(v[a] - v[b]))
+        check(ref + ".voltage_V", p[ref]["voltage_max"] - (vs if feedback else abs(v[a] - v[b])))
     if comp:
         u, _, _, plus, minus, out = comp
         c = p[u]
         check(u + ".supply_min_V", vs - c["supply_min"])
         check(u + ".supply_max_V", c["supply_max"] - vs)
-        check(u + ".cm_min_V", min(v[plus], v[minus]) - c["cm_min"])
-        check(u + ".cm_max_V", c["cm_max"] - max(v[plus], v[minus]))
-        delta = v[plus] - v[minus]
+        error = c["offset_max"]
+        ep = em = 0.0
+        if "input_bias_max" in c:
+            # Independent signed current bounds. Shared voltage shifts cancel in the difference.
+            bias = c["input_bias_max"]
+            ep, em = (np.abs(response).sum(axis=1) * bias).tolist()
+            extra = float(np.abs(response[0] - response[1]).sum()) * bias
+            error += extra
+            row.update(bias_error_V=extra, input_error_V=error)
         expect = case["expect_high"]
         require(type(expect) is bool, "missing comparator target")
+        if not feedback:
+            lower = upper = v[plus]
+        check(u + ".cm_min_V", min(lower-ep, v[minus]-em) - c["cm_min"])
+        check(u + ".cm_max_V", c["cm_max"] - max(upper+ep, v[minus]+em))
+        delta = (lower if expect else upper) - v[minus]
         row.update(delta_V=delta, expect_high=expect)
-        margin = (delta if expect else -delta) - c["offset_max"]
+        margin = (delta if expect else -delta) - error
         margins[u + ".polarity_V"] = margin
         if margin <= 1e-12:
             issues.append(
                 u + ".indeterminate"
-                if abs(delta) <= c["offset_max"] + 1e-12
+                if abs(delta) <= error + 1e-12
                 else u + ".polarity"
             )
         # Both output states are characterised even when this input is ambiguous.
@@ -361,7 +460,9 @@ def operating_point(network, p, case):
         if pull_up:
             equivalent = (ohms(pull_up[0]) if len(pull_up) == 1 else
                           1 / math.fsum(1 / ohms(ref) for ref in pull_up))
-            high = max(0.0, vs - c["leakage_max"] * equivalent)
+            high = max(0.0, vs - (c["leakage_max"] + feedback_current) * equivalent)
+            if feedback:
+                row["hysteresis_min_V"] = max(0.0, high-low) * gain
             for ref in pull_up:
                 dissipate(ref, vs**2 / ohms(ref))
         else:
@@ -376,7 +477,7 @@ def operating_point(network, p, case):
             # Full rail bounds the sourcing (push-pull) or sinking (pull-up) load.
             ig = vs / path if path else 0.0
             if pull_up:
-                ig = vs / equivalent
+                ig = vs / equivalent + feedback_current
             row.update(gate_high_V=high * ratio, gate_low_V=low * ratio, output_A=ig)
             check(u + ".output_A", c["output_max"] - ig)
             check(q + ".drive_V", high * ratio - f["drive_min"])
@@ -408,7 +509,7 @@ def operating_point(network, p, case):
     row["supply_A"] = total
     check(supply + ".max_A", p[supply]["current_max"] - total)
     if pull_up:
-        command = None if abs(delta) <= c["offset_max"] + 1e-12 else delta > 0
+        command = None if lower-error-1e-12 <= v[minus] <= upper+error+1e-12 else delta > 0
         row["command_high"] = command
         # A weak high level cannot invalidate an otherwise established low state.
         ignored = {u + ".polarity"}
@@ -449,8 +550,14 @@ def calculate(design, parts, dc):
         "Sampled inputs only; source applicability and continuous boundaries unverified.",
     ]
     kinds = {m["kind"] for m in models.values()}
+    if "bias_error_V" in rows[0]:
+        assumptions[0] = ("DC only; capacitors open. Input bias bounded independently for differential "
+                          "and common-mode checks only. Node voltages, supply and power use unloaded inputs.")
     if "dual_open_collector" in kinds:
         assumptions.append("Open collector: leakage_max includes gate leakage. Pull-up load bounded at full rail.")
+    if "hysteresis_min_V" in rows[0]:
+        assumptions.append("Positive feedback: nodes_V is the unloaded divider. Input limits include both "
+                           "prior output states. Static hysteresis only, not a dynamic stability test.")
     if "usb_c_sink" in kinds:
         assumptions.append("CC power assumes external source bounded by VBUS; no attach or negotiation model.")
     return dict(inputs=dc, rows=rows, assumptions=assumptions)

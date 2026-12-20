@@ -27,11 +27,13 @@ def selection_limits(report):
         if "gate_high_V" in row:
             gates.append(row["gate_high_V"])
         if "delta_V" in row:
-            signed.append(row["delta_V"] if row["expect_high"] else -row["delta_V"])
+            bias = row.get("bias_error_V", 0)
+            edge = row["delta_V"] - bias if row["expect_high"] else row["delta_V"] + bias
+            signed.append(edge if row["expect_high"] else -edge)
             # The passive DC solver includes both rails in nodes_V.
             rail = max(row["nodes_V"].values())
             high, low = groups.setdefault(rail, ([], []))
-            (high if row["expect_high"] else low).append((row["delta_V"], row["id"]))
+            (high if row["expect_high"] else low).append((edge, row["id"]))
     result = {}
     if gates:
         result["original_min_gate_high_V"] = min(gates)
@@ -166,7 +168,8 @@ stop_reselection 报告阻塞，禁止改需求、不许编造参数或宣称实
             inputs, plan, _ = load_plan(folder)
             checker = CircuitTask((inputs, plan, trial), dc=params)
             check, _ = checker.execute("calculate_circuit", dict(target="current_design"), [])
-            passed = "dc" in check and not check["errors"] and not check["unsupported"]
+            passed = ("dc" in check and not check["dc"]["pending"]
+                      and not check["errors"] and not check["unsupported"])
             return dict(state="screened" if passed else "failed", check=check), None
 
         def screened(memory):

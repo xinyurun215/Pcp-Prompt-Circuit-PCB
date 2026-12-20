@@ -140,6 +140,8 @@ def run(task, send, out, *, budget, mode, resume=None, stop=None, initial=None):
                 dict(role="user", content=encode(context).decode()),
             ],
         )
+        if model == MODEL and getattr(task, "long_submission", False):
+            request.update(reasoning_effort="low", max_tokens=98304)
         folder = out / f"{step:02d}"
         folder.mkdir()
         store(folder / "request.json", request)

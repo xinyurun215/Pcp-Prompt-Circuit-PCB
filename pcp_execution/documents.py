@@ -103,6 +103,29 @@ def identify(part, pages):
     return order
 
 
+def numbered_ti_pins(text, order, part):
+    """TI shared NAME/NO. table. Bind the family, listed variant and package drawing."""
+    title = re.search(r"Pin Functions:\s+([A-Z0-9]+(?:x[0-9]+)?)(?: Dual)?[ \t]*$", text, re.M)
+    if not title or len(re.findall(r"\bNAME\s+NO\.", text)) != 1:
+        return {}
+    family = title[1].replace("x", "[0-9]")
+    device = re.fullmatch(f"({family})" + re.escape(order["code"]) + "R?", part["mpn"])
+    if not device or not re.search(r"\b"+device[1]+r"\b", text):
+        return {}
+    drawing = re.findall(r"Figure [\d-]+\. ([A-Z, ]+) Packages\s+(\d+)-Pin ([\w, -]+)", text)
+    if not any(order["code"] in codes.split(", ") and int(n) == order["count"]
+               and order["package"] in packages.strip().split(", ") for codes, n, packages in drawing):
+        return {}
+    rows = {}
+    for line in re.split(r"\bNAME\s+NO\.", text)[1].splitlines():
+        m = re.fullmatch(r"\s*([A-Z][A-Z0-9+–−-]*)\s+(\d+)\s+(?:I|O|Input|Output|—)\s+\S.*", line)
+        if m:
+            if m[2] in rows:
+                return {}
+            rows[m[2]] = dict(symbol=m[1].replace("–", "-").replace("−", "-"), quote=line.strip()[:240])
+    return rows if set(rows) == {str(i+1) for i in range(order["count"])} else {}
+
+
 def pin_rows(text, order, part):
     """Handle numbered symbol tables and TI's NAME / package-columns format."""
     rows = {}
@@ -120,6 +143,8 @@ def pin_rows(text, order, part):
     block = lines[start : start + order["count"] + 22]
     code = order["code"]
     if code:
+        if re.search(r"\bNAME\s+NO\.", text):
+            return numbered_ti_pins(text, order, part)
         # Multiple variants often have separate tables. Require the named device and package column.
         title = block[0].split(":", 1)
         if (

@@ -76,6 +76,18 @@ class DocumentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             identify(part, {12: row, 13: row.replace("XYZ 2", "ABC 3")})
 
+    def test_shared_numbered_package_table_requires_matching_family_and_drawing(self):
+        part = dict(mpn="FA1232DR", manufacturer="TI", package="SOIC-2")
+        order = identify(part, {3: "FA1232DR Active Production SOIC (D) | 2"})
+        text = ("FA1232, FA1242\nPin Functions: FA12x2 Dual\n"
+                "Figure 4-1. D, PW Packages\n2-Pin SOIC, TSSOP\n"
+                "NAME NO.\nIN1– 2 I Minus\nOUT1 1 O Output")
+        self.assertEqual(pin_rows(text, order, part)["2"]["symbol"], "IN1-")
+        for bad in [text.replace("FA1232", "FA1234"), text.replace("12x2", "12x3"),
+                    text.replace("D, PW", "K, PW"), text.replace("2-Pin", "4-Pin"),
+                    text + "\nOUT2 1 O Wrong"]:
+            self.assertFalse(pin_rows(bad, order, part))
+
     def test_http_identity_and_denial(self):
         from email.message import Message
         from urllib.error import HTTPError

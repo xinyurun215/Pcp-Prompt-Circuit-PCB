@@ -172,6 +172,23 @@ def context_text(draft):
     return "\n".join(lines)
 
 
+def audit_text(report):
+    decision = {"DESIGN_PASS": "设计通过", "HOLD": "设计待核", "REJECT": "设计退回"}[report["status"]]
+    lines = [f"{decision} · 工程未验收 · 实物未测试 · 未授权写入",
+             f"库记录核对 {len(report['library_checked'])} 件，器件依据待核 {len(report['pending'])} 件"]
+    for method, label in (("library_rated", "库记录与规格核算"), ("parameter_reference", "独立参数资料"),
+                          ("pending", "仍需核对器件依据")):
+        refs = [ref for ref, value in report["component_basis"].items() if value == method]
+        if refs:
+            lines.append(label + " · " + "、".join(refs))
+    for gap in report.get("dc_pending", []):
+        lines.append(f"参数待核 · {gap['parameter']} · {gap['supply_V']} V · {gap['reason']}")
+    for item in report["deferred_checks"]:
+        label = "待实测" if item["kind"] == "bench" else "资料提醒"
+        lines.append(label + " · " + "、".join(item["refs"]) + " · " + item["reason"])
+    return lines
+
+
 class Window:
     def __init__(self, root, *, eda_local=None):
         self.root = root
@@ -438,13 +455,14 @@ class Window:
             return
         out = folder/("audit-"+uuid4().hex)
         stop = Event()
+        parameters = run/"parameters.json"
         def work(progress):
-            return revise(folder,run,out,repairs=repairs,progress=progress,stop=stop)
+            dc = read_json(parameters) if parameters.is_file() else None
+            return revise(folder,run,out,repairs=repairs,progress=progress,stop=stop,dc=dc)
         def done(result):
             report = read_json(out / f"review-{len(result['reviews']) - 1:02d}.json")
-            lines = [f"独立审核 · {report['status']} · 未放行", run.name,
+            lines = [*audit_text(report), run.name,
                      f"修订请求 {result['calls']} 次，已审核 {len(result['reviews'])} 版",
-                     f"库记录核对 {len(report['library_checked'])} 件，待核 {len(report['pending'])} 件",
                      *report["errors"]]
             if report["submission_issues"]:
                 lines.append("待审材料缺项或引用错误 · " + "、".join(report["submission_issues"]))
@@ -466,7 +484,7 @@ class Window:
             self.pages[0] = "\n".join([*lines, result["stop_reason"], str(out)])
             self.tabs[0].config(text="审核结果")
             self.switch(0)
-            self.result_title.config(text="独立审核  /  未放行")
+            self.result_title.config(text="独立审核  /  " + lines[0].split(" · ")[0])
             self.status.config(text="审核已另存，原稿未修改。")
         model = read_json(run/"binding.json")["model"]
         choice = messagebox.askyesnocancel("审核方式",

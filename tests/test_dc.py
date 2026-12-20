@@ -59,6 +59,7 @@ def fixture():
             cm_min=(0.1, "V"),
             cm_max=(3.0, "V"),
             offset_max=(0.01, "V"),
+            input_bias_max=(0, "A"),
             high_drop=(0.3, "V"),
             low=(0.1, "V"),
             output_max=(0.001, "A"),
@@ -95,7 +96,8 @@ def fixture():
         design=fingerprint(design),
         models=models,
         sources=dict(
-            bench=dict(kind="assumption", condition="Synthetic DC test at 25 C")
+            bench=dict(kind="assumption", condition="Synthetic DC test at 25 C",
+                       supply_range_V=[3, 3.6])
         ),
         cases=[
             dict(id="high", expect_high=True, source="bench"),
@@ -201,6 +203,125 @@ class TestDC(unittest.TestCase):
         self.assertIsNone(row["led_on"])
         self.assertIn("u.indeterminate", row["issues"])
 
+    def screen(self, tolerance=0.01):
+        self.dc["design"] = fingerprint(self.d)
+        task = CircuitTask((self.inputs, self.plan, self.d), dc=self.dc)
+        r, _ = task.execute("calculate_circuit", dict(target="current_design"), [])
+        memory = [dict(tool="calculate_circuit", result=r, id="test")]
+        self.assertIn("screen_calibration", task.registry.allowed(task, memory))
+        args = dict(tolerance=tolerance, basis="synthetic tolerance")
+        return task.execute("screen_calibration", args, memory)[0]
+
+    def test_calibration_uses_one_setting_per_board_and_keeps_inputs(self):
+        self.open_collector()
+        self.models["left"]["params"]["fraction"][0] = 0.66
+        self.dc["design"] = fingerprint(self.d)
+        before = deepcopy((self.d, self.dc))
+        report = self.screen(0.05)
+        self.assertEqual(report["status"], "HOLD")
+        self.assertEqual(report["resistors"], ["top"])
+        self.assertEqual(report["fixed_failed"], 1)
+        self.assertEqual(report["cases"], 4)
+        self.assertEqual(report["trimmed_failed"], 0)
+        for corner in report["corners"]:
+            r = corner["ohms"]["top"]
+            self.assertAlmostEqual(corner["fraction"], (2000/(r+2000)+500/(r+500))/2)
+            self.assertGreater(corner["min_margin_V"], 0)
+        self.assertEqual(before, (self.d, self.dc))
+
+    def test_calibration_reversed_wiper_and_impossible_window(self):
+        self.open_collector()
+        self.parts["left"][0]["net"], self.parts["left"][2]["net"] = "n", "p"
+        self.models["u"]["params"]["input_bias_max"][0] = 0.0001
+        report = self.screen(0.99)
+        self.assertEqual(report["corners"][0]["fraction"], None)
+        self.assertEqual(report["infeasible"], 1)
+        self.assertEqual(report["trimmed_failed"], None)
+        self.assertGreater(report["corners"][1]["fraction"], 0.5)
+
+    def test_calibration_refuses_per_case_retuning_and_forged_inputs(self):
+        self.open_collector()
+        self.dc["cases"][0]["overrides"] = dict(left=dict(fraction=[0.51, "1", "bench"]))
+        self.assertIn("fraction", self.screen()["unsupported"])
+        for value in (True, -1, 0, 1, 2):
+            with self.assertRaisesRegex(ValueError, "argument_mismatch"):
+                self.screen(value)
+
+    def test_calibration_and_stability_tool_chain(self):
+        from pcp_execution.agent_runtime import restore, run
+        from test_agent import response
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        self.open_collector()
+        self.dc["design"] = fingerprint(self.d)
+        task = CircuitTask((self.inputs, self.plan, self.d), dc=self.dc)
+        actions = iter([
+            response("calculate_circuit", dict(target="current_design")),
+            response("screen_calibration", dict(tolerance=0.05, basis="synthetic")),
+            response("screen_stability", dict(target="calibrated_corners")),
+            response("record_review", dict(status="HOLD")),
+        ])
+        with TemporaryDirectory() as root:
+            dest = Path(root)/"screen"
+            summary = run(task, lambda req: next(actions), dest, budget=None, mode="fixture")
+            self.assertEqual(summary["status"], "HOLD")
+            events, status = restore(task, dest)
+            self.assertEqual(status, "HOLD")
+            report = events[2]["result"]
+            self.assertFalse(report["release"])
+            self.assertEqual(report["stability"], "unverified")
+            self.assertEqual(report["source_id"], events[1]["id"])
+            margin = min(c["min_margin_V"] for c in events[1]["result"]["corners"])
+            self.assertAlmostEqual(report["noise_peak_ceiling_V"], margin/2)
+            self.assertIsNotNone(report["shared_interval"])
+            with self.assertRaisesRegex(ValueError, "argument_mismatch"):
+                task.execute("screen_stability", dict(target="calibrated_corners", noise=0), events[:2])
+            with self.assertRaisesRegex(ValueError, "unverified_claim"):
+                task.execute("record_review", dict(status="REJECT"), events[:3])
+
+    def test_stability_does_not_use_partial_or_failed_corners(self):
+        from pcp_execution.calibration import stability_budget
+
+        self.open_collector()
+        report = self.screen(0.6)
+        self.assertIsNone(stability_budget(report)["shared_interval"])
+        for faults in (None, 1):
+            report["trimmed_failed"] = faults
+            self.assertNotIn("noise_peak_ceiling_V", stability_budget(report))
+
+    def test_sensor_sweep_respects_source_intervals_and_preserves_original(self):
+        from pcp_execution.calibration import photoresistor_sweep
+
+        self.open_collector()
+        self.dc["design"] = fingerprint(self.d)
+        self.dc["sources"]["bench"].update(r10_ohm=[1000, 1500], gamma=[0.5, 0.7])
+        for case, lux in zip(self.dc["cases"], [5, 20]):
+            case.update(illuminance_lx=lux, overrides=dict(bottom=dict(resistance=[1000,"ohm","bench"])))
+        before = deepcopy(self.dc)
+        result = photoresistor_sweep(self.d, self.dc, "bottom", 0.01)
+        self.assertEqual(result["cases"], 16)
+        self.assertEqual(len(result["corners"]), 4)
+        self.assertTrue(result["samples_passed"])
+        self.assertFalse(result["release"])
+        self.assertEqual(self.dc, before)
+        self.dc["cases"][1]["illuminance_lx"] = 5
+        self.assertFalse(photoresistor_sweep(self.d, self.dc, "bottom", 0.01)["samples_passed"])
+
+    def test_directional_coverage_uses_approved_limits_and_each_supply(self):
+        from pcp_execution.qualification import check_band
+
+        requirements = dict(nodes=[dict(key="transition_band", statement="15 lx 至 16 lx")])
+        bound = dict(on_lx=15, off_lx=16)
+        self.dc["cases"] = [dict(direction=direction, illuminance_lx=level)
+                            for direction in ("up","down") for level in (15,16)]
+        check_band(requirements, self.dc, bound)
+        with self.assertRaisesRegex(ValueError, "band mismatch"):
+            check_band(requirements, self.dc, dict(bound, off_lx=17))
+        self.dc["cases"][1]["overrides"] = dict(s=dict(voltage=[3.2,"V","bench"]))
+        with self.assertRaisesRegex(ValueError, "missing sweep direction"):
+            check_band(requirements, self.dc, bound)
+
     def test_parallel_pullups_share_voltage_and_sum_current(self):
         self.open_collector()
         for ref in ("pu2", "pu3", "pu4"):
@@ -213,6 +334,74 @@ class TestDC(unittest.TestCase):
             self.assertAlmostEqual(row["power_W"][ref], 3.3**2/10000)
         self.models["pu4"]["params"]["resistance"][0] = 100
         self.assertIn("u.output_A", self.check()["dc"]["rows"][0]["issues"])
+
+    def test_positive_feedback_uses_both_prior_states_and_numbered_channels(self):
+        self.open_collector()
+        for pin, role in zip(self.parts["u"], ("V+", "GND", "IN1+", "IN1-", "OUT1", "IN2+", "IN2-", "OUT2")):
+            pin["name"] = role
+        self.models["fb"] = deepcopy(self.models["top"])
+        self.models["fb"]["params"]["resistance"][0] = 100000
+        fb = [dict(number="11", name="a", net="o"), dict(number="12", name="b", net="x")]
+        self.d["parts"].append(dict(ref="fb",mpn="test",pins=fb))
+        high, low = self.check()["dc"]["rows"]
+        self.assertAlmostEqual(high["delta_V"], 2.2*100000/(100000+2000/3)-1.65)
+        self.assertAlmostEqual(low["delta_V"], 1.1+2.2*(1000/3)/(100000+1000/3)-1.65)
+        self.assertAlmostEqual(high["gate_high_V"], 3.29-0.33)
+        self.assertAlmostEqual(high["hysteresis_min_V"], (2.96-0.1)*(2000/3)/(100000+2000/3))
+        from pcp_execution.calibration import stability_budget
+        result = self.screen()
+        self.assertEqual(result["resistors"], ["top","fb"])
+        self.assertGreater(stability_budget(result)["hysteresis_min_V"], 0)
+        fb[1]["net"] = "y"
+        self.assertIn("u.polarity", str(self.check()["errors"]))
+        fb[1]["net"] = "x"
+        self.parts["u"][2]["name"] = "IN2+"
+        self.assertIn("role conflict", self.check()["unsupported"])
+
+    def test_input_bias_uses_both_dividers_and_case_overrides(self):
+        self.models["u"]["params"]["input_bias_max"][0] = 0.0001
+        self.dc["cases"][1]["overrides"]["u"] = dict(input_bias_max=[0.0002, "A", "bench"])
+        high, low = self.check()["dc"]["rows"]
+        self.assertAlmostEqual(high["bias_error_V"], (2000/3 + 500)*0.0001)
+        self.assertAlmostEqual(low["bias_error_V"], (1000/3 + 500)*0.0002)
+        self.assertAlmostEqual(high["margins"]["u.polarity_V"], 0.54-high["bias_error_V"])
+        self.assertAlmostEqual(low["margins"]["u.polarity_V"], 0.54-low["bias_error_V"])
+        self.assertAlmostEqual(high["margins"]["u.cm_max_V"], 0.8-2000/3*0.0001)
+        del self.dc["cases"][1]["overrides"]["u"]
+        self.check_rename_and_reorder()
+
+    def test_coupled_inputs_use_differential_response(self):
+        # A bridge connects the input nodes. Its common-mode drop cancels.
+        self.models["bridge"] = deepcopy(self.models["top"])
+        self.d["parts"].append(dict(ref="bridge", mpn="test", pins=[
+            dict(number="11", name="a", net="x"), dict(number="12", name="b", net="y")]))
+        self.models["u"]["params"]["input_bias_max"][0] = 0.0001
+        row = self.check()["dc"]["rows"][0]
+        self.assertAlmostEqual(row["bias_error_V"], 0.0001/(1/1000 + 1/(2000/3+500)))
+
+    def test_bias_at_wiper_can_make_command_indeterminate(self):
+        self.open_collector()
+        self.models["u"]["params"]["input_bias_max"][0] = 0.54/(2000/3 + 250)
+        row = self.check()["dc"]["rows"][0]
+        self.assertAlmostEqual(row["input_error_V"], 0.55)
+        self.assertIn("u.indeterminate", row["issues"])
+        self.assertIsNone(row["command_high"])
+        self.assertIsNone(row["led_on"])
+
+    def test_parameter_supply_coverage_uses_case_source_and_actual_voltage(self):
+        self.dc["sources"]["limited"] = dict(kind="assumption", condition="test", supply_range_V=[3.3, 3.6])
+        self.models["u"]["params"]["offset_max"][2] = "limited"
+        changes = self.dc["cases"][1]["overrides"]
+        changes["s"] = dict(voltage=[3.2, "V", "bench"])
+        r = self.check()
+        self.assertEqual(r["status"], "HOLD")
+        self.assertEqual(r["dc_pending"], [dict(cases=["low"], parameter="u.offset_max",
+            source="limited", supply_V=3.2, reason="outside_supply_range")])
+        changes["u"] = dict(offset_max=[0.02, "V", "bench"])
+        self.assertFalse(self.check().get("dc_pending"))
+        for bad in ([3.6, 3.3], [True, 5], [0, float("inf")], [-1, 4], [3]):
+            self.dc["sources"]["limited"]["supply_range_V"] = bad
+            self.assertIn("supply_range_V", self.check()["unsupported"])
 
     def test_open_collector_rejects_wiring_faults(self):
         self.open_collector()
