@@ -1,0 +1,45 @@
+{
+  "design_sha256": "add6738a349dbbc5e065883cc8a16a8b27958c7f5bddec1aea85b46f955440d4",
+  "profile": {"fab": "JLCPCB", "material": "FR-4", "layers": 2, "outer_oz": 1, "enclosure": "none", "J1_edge": "bottom"},
+  "sources": {
+    "fab": {
+      "kind": "fabrication", "origin": "https://jlcpcb.com/capabilities/pcb-capabilities",
+      "section": "Traces · 1 oz, 2-layer, ordinary tracks, different nets",
+      "when": {"fab": "JLCPCB", "material": "FR-4", "layers": 2, "outer_oz": 1},
+      "file": "jlc.html", "sha256": "aee452ce00d9394c868ee12c0475b119f26eea39f85d54300e6fcc1c09124f5f"
+    },
+    "outline": {
+      "kind": "mechanical", "origin": "2026-12-20 夜灯样板提案，尺寸及接口位置由方案提出",
+      "section": "元件面左下角为原点，J1 沿下边向板外开口，板框和中心线只固定于本提案",
+      "when": {"enclosure": "none", "J1_edge": "bottom", "part:J1": "USB4105-GF-A"},
+      "file": "proposal.txt", "sha256": "64982c4d40a8240778449e03601e18fa98cf27a230925c0ca326a43f90b802e0"
+    },
+    "connector": {
+      "kind": "datasheet", "origin": "https://gct.co/files/drawings/usb4105.pdf",
+      "section": "B4 p.1 Recommended PCB Layout，近板边两外壳槽中心到板边各 2.60 ± 0.05 mm",
+      "when": {"part:J1": "USB4105-GF-A"},
+      "file": "usb4105.pdf", "sha256": "fb331fbabee8392ed2937ed757c1610cb0f174b84625147c0b580a18eea8c0e5"
+    },
+    "comparator": {
+      "kind": "datasheet", "origin": "https://www.ti.com/lit/ds/symlink/tlv9022.pdf",
+      "section": "SNOSDA3H p.34 §§7.3–7.4.1，避免无电源或地线隔开的输入输出平行走线，缩短 U1.8 到 C2.1 的去耦路径",
+      "when": {"part:U1": "TLV9022DR", "part:C2": "GRM188R71H104KA93D"},
+      "file": "tlv9022.pdf", "sha256": "0a2409559fef33672a86614153f74034743883581abda8635c04d89879e852bd"
+    }
+  },
+  "rules": [
+    {"id":"width", "metric":"track_width_min", "op":"min", "value":0.10, "unit":"mm", "source":"fab"},
+    {"id":"spacing", "metric":"track_gap_min", "op":"min", "value":0.10, "unit":"mm", "source":"fab"},
+    {"id":"pad_track", "metric":"pad_track_gap_min", "op":"min", "value":0.10, "unit":"mm", "source":"fab"},
+    {"id":"smd_gap", "metric":"smd_pad_gap_min", "op":"min", "value":0.15, "unit":"mm", "source":"fab"},
+    {"id":"board_w", "metric":"board_width", "op":"eq", "value":40, "unit":"mm", "source":"outline"},
+    {"id":"board_h", "metric":"board_height", "op":"eq", "value":30, "unit":"mm", "source":"outline"},
+    {"id":"port_x", "metric":"J1_center_x", "op":"eq", "value":20, "unit":"mm", "source":"outline"},
+    {"id":"left_min", "metric":"J1_left_slot_y", "op":"min", "value":2.55, "unit":"mm", "source":"connector"},
+    {"id":"left_max", "metric":"J1_left_slot_y", "op":"max", "value":2.65, "unit":"mm", "source":"connector"},
+    {"id":"right_min", "metric":"J1_right_slot_y", "op":"min", "value":2.55, "unit":"mm", "source":"connector"},
+    {"id":"right_max", "metric":"J1_right_slot_y", "op":"max", "value":2.65, "unit":"mm", "source":"connector"},
+    {"id":"no_parallel", "metric":"U1_unguarded_parallel", "op":"max", "value":0, "unit":"mm", "source":"comparator"},
+    {"id":"bypass", "metric":"U1.8_C2.1_path", "op":"minimize", "unit":"mm", "source":"comparator"}
+  ]
+}

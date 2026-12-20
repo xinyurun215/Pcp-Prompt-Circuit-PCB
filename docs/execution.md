@@ -11,6 +11,40 @@
 - `pcp_execution.lamp` 是光敏夜灯的软件阈值示例：实际写入规格和检查结果，但只验证软件规则。它不选器件、不生成原理图，也不验证照度精度。
 - 桌面工作台可从已批准规划发起设计候选生成。历史样板的工程写入、布局布线和核验仍在隔离目录，设计请求不读取样板。
 
+## P1 工程约束
+
+按全链路台账的 P1 核对长度约束。宿主根据资料整理[夜灯规则](../examples/lamp_constraints.json)。程序核对 P0-6 的设计文件、复审及验收摘要，检查每个引用的本地快照指纹和适用条件。程序不解析图纸语义，不能自行发现宿主漏列的规则。规则、快照和测量值均由可信宿主提供，结果始终保留 `release=false`。
+
+在主仓根目录用本机证据复核，输出文件须为新文件。省略 `--trials` 可只生成约束和毫米上下限。
+
+```powershell
+$p1 = 'evidence/p1/constraints-20261220'
+python -B -m pcp_execution.constraints --qualified evidence/p0/catalog-20261219/final --rules examples/lamp_constraints.json --evidence $p1 --trials "$p1/verified/synthetic.json" --out "$p1/replay.json"
+python -B -m unittest discover -s tests -p test_constraints.py -v
+```
+
+- `sources` 记录资料类别、出处、章节、适用条件、文件名及 SHA-256（文件摘要）。`when` 逐项匹配 `profile` 中的工艺或机械条件，`part:位号` 匹配设计中的完整料号。设计或规则换版须重新绑定。缺证或条件不符标为 HOLD（待核）。
+- 每条规则的 `id` 唯一，`metric` 标识待测量的量。硬约束 `min/max/eq` 分别为含边界的下限、上限和等值。支持 mm（毫米）、um（微米）和 mil（千分之一英寸）。同一量取区间交集，空集报 CONFLICT（冲突），列出相互矛盾的两条规则。READY（规则就绪）只表示已列规则可计算。
+- `--trials` 接收 `constraints_sha256` 和 `candidates`，后者按候选名、测量名存放 `[数值, 单位]`。已知硬违规直接 REJECT（淘汰），缺硬指标待核。仅对满足硬约束且软指标齐全的候选，按 `minimize` 出现顺序依次优先取小值，同值按候选名排列。缺软指标的可行候选保留但不排名。规则未就绪时暂停排序。
+
+夜灯按[嘉立创工艺表](https://jlcpcb.com/capabilities/pcb-capabilities)的双层、1 oz 普通走线档核对。板框和接口位置只约束本次提案。两个槽分别按 [GCT 第 1 页](https://gct.co/files/drawings/usb4105.pdf)的推荐布局核对中心到板边的距离。按 [TI 第 34 页](https://www.ti.com/lit/ds/symlink/tlv9022.pdf#page=34)检查未用电源或地线隔开的输入输出平行段，去耦路径只作排序。样例测量均为模拟值，未核验实际封装、地平面、布局或铜连接。完整反例和恢复可用 `python -B "$p1/verify.py" "$p1/recheck"` 在新目录复现。
+
+### P1 真实模型交叉核对
+
+以下命令使用 PCP 当前的 DeepSeek 客户端，发送工程资料并可能计费。仅在获准调用时执行。输入目录沿用上文的 `$p1`，输出须为新目录。
+
+```powershell
+$model = "$p1/model"
+python -B -m pcp_execution.constraint_review --qualified evidence/p0/catalog-20261219/final --rules examples/lamp_constraints.json --evidence $p1 --trials "$model/trials.json" --packet "$model/packet-v2.json" --out "$model/new-run"
+```
+
+宿主在 `packet.json` 中提供 `metrics`（待核指标定义）、`materials`（绑定来源快照的文字摘录）和 `checks`（各自替换基准顶层字段的独立变体）。模型只接触两个只读提交工具，不能自批。
+
+1. `extract_constraints` 只收到工艺、位号料号、指标定义和资料。宿主按指标、运算符、换算后的值及来源比对，保留缺项和多项。夜灯的 GCT 图纸转为标注文本和尺寸线坐标，板边和槽中心由宿主定位。摘录由宿主整理，文件指纹不能保证摘录语义或覆盖完整。
+2. `verify_constraints` 收到原基准规则、匿名模拟测量和变体，独立判断硬可行性、缺测项、违规项、排名和受影响的规则。程序不发送参考答案，两个步骤分别计分。为完整记录分歧，首步数值不一致时仍做第二步。最终以 `02/evidence.json` 的 `result.match` 检查两步结构化字段是否一致。分歧保留 HOLD。模型的文字依据、待核项与补充意见留待审阅，一致不构成工程批准。
+
+本机 `model/prepare.py` 和 `model/dimensions.py` 留存创建输入、补齐左右两侧尺寸标注的过程。复核既有模型回执不计费，使用 `python -B "$model/replay.py" run1 run2 run3 run4`。原始响应和用量在各轮的 `response.json`、`metrics.json`，复核过程重新生成请求并从回执核对提交参数及工具结果。
+
 ## 自主电路设计候选（P0-5）
 
 在 Windows 工作台提交并排序。独立复核请求返回的 `expected_leaves` 须通过 `review.check`，按本次报告编号保存为 `review-*.json`。仅有 checked 列表时仍可查看排序，不能自动取得执行权限。已有独立标注可放在该工单目录的 `current_review.json`。由可信宿主管理工单和审批，指纹不能验证签发人或识别整套旧快照。
