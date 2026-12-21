@@ -1,0 +1,95 @@
+import unittest
+
+from pcp_execution.layout_agent import LayoutTask
+
+
+class Board:
+    width, height = 40, 30
+    port = (20, 5, 0)
+    modules = {"J1": "supply", "C2": "logic"}
+    frozen = {"pins": {"C2": {"1": "V"}}}
+    bounds, shapes = {}, {}
+
+    def search(self, variant, *, zones):
+        return self.assess({"J1": self.port, "C2": (*zones["logic"], 0)})
+
+    def positioned(self, positions):
+        return positions
+
+    def fits(self, ref, trial, placed):
+        return trial[0] >= 1
+
+    def assess(self, positions):
+        return dict(status="PLACEMENT_FEASIBLE", cost=positions["C2"][0], positions=positions,
+                    metrics={}, hotspots=[], breakout_blocked=[])
+
+
+class LayoutAgentTests(unittest.TestCase):
+    def setUp(self):
+        findings = dict(prior_pcb_counts={"No Connection": 4}, spacing=[dict(pin="B1")],
+                        shell_slots_mm={"1":dict(length=1.5, width=.5)}, recommended_slot_width_mm=.6)
+        self.task = LayoutTask(Board(), findings, dict(source="fixture"))
+        self.events = []
+        self.plans = [dict(supply=dict(x=20, y=8), logic=dict(x=x,y=12)) for x in (2,6)]
+        self.claims = dict(candidate="r1", unconnected=4, spacing_pins=["B1"], movable_fix=False,
+                           slot_widths_mm={"1":.5}, slot_match=False, engineering="HOLD",
+                           reason="lower cost", next_action="review")
+
+    def call(self, name, **args):
+        result, state = self.task.execute(name, args, self.events)
+        self.events.append(dict(tool=name, args=args, result=result))
+        self.assertFalse(result["release"])
+        return result, state
+
+    def search(self):
+        self.call("search_layouts", plans=self.plans, reason="compare")
+
+    def inspect(self):
+        self.search()
+        self.call("refine_layout", parent="0", refs=["C2"], step_mm=1, reason="shorten")
+        self.call("inspect_pcb")
+
+    def test_no_prior_answer_or_write_access(self):
+        context, tools = self.task.project([])
+        self.assertNotIn("candidates", context)
+        self.assertNotIn("prior_pcb_counts", context)
+        self.assertEqual([t["function"]["name"] for t in tools], ["search_layouts"])
+        for name in ("submit_layout", "inspect_pcb", "write_pcb"):
+            with self.assertRaisesRegex(ValueError, "tool_not_allowed"):
+                self.call(name)
+        with self.assertRaisesRegex(ValueError, "argument_mismatch"):
+            self.call("search_layouts", plans=self.plans[:1]*2, reason="duplicate")
+
+    def test_revisions_preserve_parent_and_do_not_move_port(self):
+        self.search()
+        with self.assertRaisesRegex(ValueError, "argument_mismatch"):
+            self.call("refine_layout", parent="0", refs=["J1"], step_mm=1, reason="move")
+        with self.assertRaisesRegex(ValueError, "candidate_mismatch"):
+            self.call("refine_layout", parent="unknown", refs=["C2"], step_mm=1, reason="move")
+        result, _ = self.call("refine_layout", parent="0", refs=["C2"], step_mm=1, reason="move")
+        self.assertEqual(result["candidates"]["r1"]["parent"], "0")
+        self.assertEqual(result["candidates"]["r1"]["cost"], 1)
+        self.assertEqual(self.task.context(self.events)["candidates"]["0"]["cost"], 2)
+        unchanged, _ = self.call("refine_layout", parent="r1", refs=["C2"], step_mm=1, reason="try")
+        self.assertEqual(unchanged["unchanged"], "r1")
+
+    def test_slot_width_at_drawing_tolerance_does_not_block_submission(self):
+        self.task.findings["shell_slots_mm"]["1"]["width"] = .55
+        self.inspect()
+        _, state = self.call("submit_layout", **(self.claims | dict(slot_widths_mm={"1":.55}, slot_match=True)))
+        self.assertEqual(state, "candidate_submitted")
+
+    def test_reject_incorrect_claims_and_recheck_selected_coordinates(self):
+        self.inspect()
+        for field, value in [("candidate","0"),("unconnected",3),("spacing_pins",[]),
+                             ("slot_widths_mm",{"1":1.5}),
+                             ("movable_fix",True),("slot_match",True),("engineering","PASS")]:
+            result, status = self.call("submit_layout", **(self.claims | {field:value}))
+            self.assertIsNone(status)
+            self.assertTrue(result["corrections"])
+        result, status = self.call("submit_layout", **self.claims)
+        self.assertEqual(status, "candidate_submitted")
+        self.assertEqual(result["engineering"], "HOLD")
+        self.events[1]["result"]["candidates"]["r1"]["cost"] = 0
+        with self.assertRaisesRegex(ValueError, "candidate_mismatch"):
+            self.call("submit_layout", **self.claims)

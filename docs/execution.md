@@ -45,6 +45,85 @@ python -B -m pcp_execution.constraint_review --qualified evidence/p0/catalog-202
 
 本机 `model/prepare.py` 和 `model/dimensions.py` 留存创建输入、补齐左右两侧尺寸标注的过程。复核既有模型回执不计费，使用 `python -B "$model/replay.py" run1 run2 run3 run4`。原始响应和用量在各轮的 `response.json`、`metrics.json`，复核过程重新生成请求并从回执核对提交参数及工具结果。
 
+## P2 隔离工程精度验证
+
+仅验证 PCP 自行指定的测试图形。两只 C25804 顶层电阻分别旋转 0° 和 90°，三段直线经两个通孔从顶层转到底层再回顶层。坐标、线宽与孔径单位均为 mil（千分之一英寸）。仓库中的 `pcp_execution.pcb_probe` 可离线复核，不启动编辑器。以下命令在主仓根目录运行。
+
+```powershell
+$p2 = 'evidence/p2/cli-20261221/source1'
+python -B -m pcp_execution.pcb_probe fa8b6845125c3790 "$p2/disk.epcb2" "$p2/document.txt" "$p2/actual.json"
+python -B -m unittest discover -s tests -p test_pcb_probe.py -v
+```
+
+嘉立创专业版 `4.1.128.eafc08c8` 的常规图元接口在此样本中返回了取整后的焊盘坐标和一处不同的孔径。报告 `getters` 保留缺失值和实际多出的值。精确复核采用重开后的 `getDocumentSource` 与 `readFileFromFileSystem`，后者读取同一文档的原生文件。两者共用磁盘内嵌的封装定义，按位号、封装引用、焊盘编号和局部偏移还原焊盘位置。两份结果均匹配写前图形才返回 `precise_native_readback=true`，始终保留 `release=false`。只覆盖该图形的器件、焊盘、直线和通孔，未校验其他图元、铜连通、丝印或可制造性。
+
+本机证据在 `evidence/p2/cli-20261221/`。写前输入在 `write1/expected.json`，三次会话分别见 `write1/`、`reopen1/`、`source1/` 下的 `trace.jsonl` 和开关记录。工程快照为 `PCP-P2-IO-20261221/`，保留整个目录。对照结果见 `comparison.json`，从仓库根目录执行 `python -B -m evidence.p2.cli-20261221.verify` 可离线重放 9 个改错副本和恢复验证。一次性写入脚本仅作本机操作记录，未注册为模型工具。
+
+## 夜灯原理图与自主布局
+
+本次验证使用嘉立创专业版 `4.1.128.eafc08c8`。原理图和 PCB 分别经用户批准。主仓负责原理图独立比对、布局搜索、写入请求构造和布局回读核对。真实工程的会话操作与单次审批记录保存在本机证据中，不向模型注册写入接口。
+
+1. `schematic_review.freeze` 核对设计、绘图计划、器件库依据和原理图规则检查。按物理脚号合并多单元符号，未接脚同时要求空网络和独立未接标记。重开网表原文件、冻结结果与截图在 `evidence/p0-7/lamp-20261221/reopen1/`。重开前后原始调用见上级 `trace.jsonl`。
+2. `lamp_layout` 复验冻结输入、P1 快照、器件和封装标识。元件面左下为原点，毫米制。按本版 J1 的 4、3 号槽定位下边接口。仅允许接口外壳向下伸出，全部焊盘均须在板内。以完整封装包围盒筛重叠，对异网贴片焊盘按外接矩形计算保守净距。其他器件仅搜索顶层四个直角方向。
+3. 五个模块按光敏与灯两端互换、参考区左右互换生成四套初始分区。依封装面积从大到小在分区附近采样，尝试同区同尺寸位置互换及移动、旋转。只保留降低成本的调整。记录初版、每次接受的动作、最终坐标、指标与权重。板型权重为本次试用值，未由试布线标定。
+4. `placement_io.placement_call` 要求宿主提供同版审批、布局文件、网表、重新计算的布局和目标 PCB 编号。只构造调用。原生写入先检查工程、文档和空板，再创建板框、器件、焊盘网络及位号。重开后 `placement_review.review` 比对磁盘与当前文档的图元，核对板框、位号、角度、工程器件、封装来源与原理图物理脚网络。按实测保存网格 0.0001 mil 核对坐标。任何重开差异需先查明，禁止盲目重复写入。
+
+**评分边界。** 去耦距离为 U1.8 至 C2.1 的直距。回路面积用 U1.8、C2.1、C2.2、U1.4 四个焊盘中心的包围矩形估算。预计总长为逐网曼哈顿最小生成树长度之和。按 2 mm 网格把需求均分到两种直角路径，以最小线宽加线距估算横纵方向峰值占用。逃线检查尝试从焊盘四向伸出 1 mm。可布通性评分为有出口的连接脚比例乘 100 再除以 1 加峰值占用，无概率含义。未模拟真实绕障、过孔、回流和遮光。实际线宽、线间距、焊盘到线间距、比较器输入输出隔离保持待测，P1 整板结果仍为 HOLD。
+
+本机离线复验可使用下列命令。输出目录须已有证据，输出文件使用新文件名。回放不会启动编辑器。
+
+```powershell
+$p0 = 'evidence/p0/catalog-20261219'
+$p2 = 'evidence/p2/layout-20261221'
+python -B -m pcp_execution.lamp_layout --qualified "$p0/final" --dynamic "$p0/dynamic-review.json" --schematic evidence/p0-7/lamp-20261221/reopen1 --rules examples/lamp_constraints.json --sources evidence/p1/constraints-20261220 --library "$p2/library.json" --out "$p2/recomputed.json"
+python -B -m unittest discover -s tests -p test_lamp_layout.py -v
+$env:PYTHONPATH = (Get-Location).Path
+python -B "$p2/replay.py"
+```
+
+本机 [四案对照](../evidence/p2/layout-20261221/report.html)、[方案 3 重开截图](../evidence/p2/layout-20261221/reopen2/native.png)、[核对及反例](../evidence/p2/layout-20261221/verified.json) 与 [原生规则检查](../evidence/p2/layout-20261221/reopen2/drc.json) 分别记录布局和工程状态。初次未同步的通道标识已通过同板原理图变更同步，未改变布局和逐脚网络。J1 封装内部 B1、B12 至定位孔区域净距按库几何估算约 0.145 mm，原生检查报两处间距违规。另核对[厂家推荐图第 1 页](../evidence/p1/constraints-20261220/usb4105.pdf)，外壳槽短边与库孔形尺寸存在差异。未修改库、屏蔽违规或批准生产。
+
+## P2 由 PCP 调用 DeepSeek
+
+`pcp_execution.layout_agent` 使用现有模型运行器与本机密钥。只向模型提供四个布局工具。首轮给出冻结逐脚网络、模块、封装包围盒、板框和限制，隐藏上次布局与排名。模型自行指定至少两套分区中心，`search_layouts` 调用 PCP 几何搜索。模型阅读指标后用 `refine_layout` 指定母稿、位号与步长。程序保留母稿，仅在成本下降时另建修订。
+
+`inspect_pcb` 返回同网表、同封装的旧板检查摘要。定位孔间距与外壳槽宽分别判断，厂家推荐宽度来自已绑定的 GCT B4 图纸第 1 页，由宿主整理。程序从原生孔形读取两边尺寸并以短边为宽。模型通过 `submit_layout` 提交候选和检查结论，程序复算布局、核对成本、脚号、未连接项和四个槽宽。结构化字段不一致时反馈给模型，重复无进展时停止。自由文本仍需核查。候选提交保留 `release=false`。本次模型入口不操作 EDA，不复用旧布局审批。
+
+下列命令先离线复核本机记录。最后一条发起新的计费模型调用，须在已授权范围内执行，输出目录须为新目录。
+
+```powershell
+$p0 = 'evidence/p0/catalog-20261219'
+$live = 'evidence/p2/deepseek-20261221'
+$env:PYTHONPATH = (Get-Location).Path
+python -B "$live/verify.py" run1 run2
+python -B -m unittest discover -s tests -p test_layout_agent.py -v
+python -B -m pcp_execution.layout_agent --qualified "$p0/final" --dynamic "$p0/dynamic-review.json" --schematic evidence/p0-7/lamp-20261221/reopen1 --rules examples/lamp_constraints.json --sources evidence/p1/constraints-20261220 --baseline evidence/p2/layout-20261221 --out "$live/new-run"
+```
+
+每轮文件夹保存原始请求、响应、耗时、用量和工具证据。通过后重新计算整个调用序列，输出 `layout.json`。本机 [实跑报告](../evidence/p2/deepseek-20261221/report.html) 区分首轮错误、修订后的实跑、旧工程原生检查和新候选几何估计。第二次实跑的候选编号只在该次输出内有效。
+
+## J1 封装与公差
+
+`pcp_execution.usb4105` 适用于已经核对的 GCT USB4105-GF-A 和 [B4 图纸第 1 页](https://gct.co/files/drawings/usb4105.pdf#page=1)。按图纸给出的 ±0.05 mm 判断推荐布局尺寸，两个边界都包含在内。公差内偏差可继续。原生焊盘到孔的间距另算，不从间距下限扣减图纸公差。未连接项在布局阶段另列，不能据此宣称整板通过。
+
+以靠板边的一对外壳槽中心为纵向基准。定位孔是多层圆形挖空，与外壳焊盘的椭圆槽分开核对。取定位孔圆心至矩形焊盘最近点的欧氏距离减去半径。当前版本两条原生间距记录以 10 mil 为单位，程序先与几何复算交叉验证，再换算限值。旧版的两处报警均在定位孔与 B1/B12 之间。调整外壳槽解决另一项尺寸不符。修正副本同步调整原理图和 PCB 中的内嵌定义，原库标识仅供追溯，不能依靠相同标识替代几何比对。从系统库重新同步可能覆盖副本修正。
+
+本机 [核对报告](../evidence/p2/connector-20261221/report.html) 和 [修正副本原生截图](../evidence/p2/connector-20261221/reopen/native.png) 对应原程序方案 3。两次原生检查见 `control/drc.json`、`reopen/drc.json`。DeepSeek 实跑区分原版、仅改槽对照和最终副本。回放与单测均不修改工程。
+
+```powershell
+$env:PYTHONPATH = (Get-Location).Path
+python -B -m unittest discover -s tests -p test_usb4105.py -v
+python -B -m unittest discover -s tests -p test_layout_agent.py -v
+```
+
+## P2 同版工程验收
+
+获批对象是第二次 DeepSeek 实跑的候选 1 和 J1 修正副本。先回放模型工具记录，核对候选文件、网表和封装修订。用 `usb4105.revised_footprint` 更新四个槽焊盘的外接矩形与完整封装边界，保留库快照。按候选原坐标和朝向重新评估。新记录包含父布局和修正几何的指纹。副本的工程编号独立，逐项比对原理图、PCB 网表与设计规则时仅允许工程编号变化。
+
+在独立副本中由 PCP 通过官方 CLI 调整位置、角度和位号标注。保存并关闭后另开会话，`placement_review.review` 比对文档源码、磁盘与图元接口。核对内嵌 J1 几何，防止仅凭原封装编号接受旧尺寸。角度按 360° 取模，坐标按原生保存网格比对。未改原工程和系统库。
+
+最终工程见本机 [压缩包](../evidence/p2/accept-20261221/PCP-Lamp-P2-DeepSeek-B4.zip)，解压时保留目录结构。独立核对结果见 [记录](../evidence/p2/accept-20261221/verified.json) 与 [原生检查](../evidence/p2/accept-20261221/reopen/drc.json)。51 项未连接与 37 条飞线留给 P3。该样板通过布局阶段验收，整板仍为 `release=false`。写入和会话记录仅保存在本机，桌面端尚未集成自动绘板。
+
 ## 自主电路设计候选（P0-5）
 
 在 Windows 工作台提交并排序。独立复核请求返回的 `expected_leaves` 须通过 `review.check`，按本次报告编号保存为 `review-*.json`。仅有 checked 列表时仍可查看排序，不能自动取得执行权限。已有独立标注可放在该工单目录的 `current_review.json`。由可信宿主管理工单和审批，指纹不能验证签发人或识别整套旧快照。
