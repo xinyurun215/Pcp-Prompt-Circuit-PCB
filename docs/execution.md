@@ -151,6 +151,39 @@ $env:PYTHONPATH = (Get-Location).Path
 python -B evidence/p3/lamp-20261221/revision/verify.py
 ```
 
+## P4 布局布线联合优化
+
+本机记录在 `evidence/p4/lamp-20261222/`。本版以通过 P3 的双层夜灯为基线，仅调整反馈电阻 R10 及相关顶层走线。固定板框、修正封装、其他器件、供电与接地路径、过孔和规则。模型没有写板权限。未使用嘉立创内置自动布局或布线。
+
+1. `lamp_optimization.load_baseline` 复核 P3 文件、网表、规则、修正库及导出铜。由 `optimization_agent.OptimizationTask` 向 DeepSeek 提供局部重布、布局调整、扩搜和选择工具。先改变光敏网起点，可选联动比较器输出。原地旋转和平移后若总长未改善，再沿 U1.3 上方出口试算。每次调整 R10 都重布两个相连网络，保留其余铜。
+2. 按板框、封装碰撞、焊盘与过孔间距、寻路失败及输入输出平行投影筛选。拒绝局部缺地长度、峰值拥塞、光敏线长或总长增加的试算。合格候选依次比较总长、光敏线长、局部拥塞、线段数，同分保留较早版本。这是本版的几何排序，未量化高阻反馈中点变长的电气代价。
+3. 首轮 `model/` 选 R10 平移 1 mm，总长未变。保留首轮，复算前两步，将扩搜与新版决策写入 `expanded/`。含基线共 51 条试算记录，28 条进入排序，模型选第 19 号。R10 从 (8.5, 21) mm、90° 改为 (11, 26) mm、0°。仅重布 LIGHT_SENSE 和 FB_MID。实际工具参数及坐标见 `expanded/selected.json` 和 `write/args.json`。
+4. 可信宿主以 `optimization_agent.replay` 重算，`optimization_io.optimization_call` 校验授权、源板、候选和独立副本。保存关闭后另开会话，`review_optimization` 核对移动范围、整板中心线、网表、底层回流、线距及实际铜连通。编辑器合并共线段后按 0.0001 mil 原生整数坐标比较。试算 78 段，重开 76 段。
+
+| 同板指标 | P3 | P4 |
+| --- | ---: | ---: |
+| 光敏线 / 高阻反馈中间线（mm） | 38.282 / 2.000 | 27.455 / 8.475 |
+| 光敏线相对焊盘中心欧氏最小生成树的长度差（mm） | 9.757 | 1.104 |
+| 总线长（mm） | 161.304 | 156.952 |
+| 全板 / 局部峰值拥塞估计 | 26.11% / 25.36% | 25.00% / 18.75% |
+| 非地过孔 / 地过孔 | 0 / 8 | 0 / 8 |
+| U1.8 到 C2.1 去耦路径（mm） | 2.141 | 2.141 |
+| 光敏线下方缺地长度（mm） | 2.037 | 2.037 |
+| 最小线宽 / 异网线距 / 焊盘到异网线距（mm） | 0.250 / 0.200 / 0.189 | 0.250 / 0.200 / 0.189 |
+
+拥塞取 2 mm 方格内顶层线长乘线宽之和除以格面积的最大值，局部统计光敏、反馈中点和比较器输出三网。该估计不含焊盘。最小生成树用于对照绕行，共用分支会影响差值。独立导出核对确认底层铜几何相同，地平面仍为一片，比较器输入输出平行投影为 0。16 条原生规则一致，P1 无缺测或违反项。高阻中点走线增长 6.475 mm，须实测拾噪、漏电、标定及过渡区稳定性。
+
+仅 [P4 正例](../evidence/p4/lamp-20261222/PCP-Lamp-P4-R1.zip) 用于后续评估。[重开截图](../evidence/p4/lamp-20261222/reopen/native.png) · [复核记录](../evidence/p4/lamp-20261222/verified.json)。`FAULT-P4-CUT` 删除光敏网 6 段线，独立检查定位 R1.2、R2.1、U1.3、R10.2 四脚分离。原生检查报 4 项未连接、3 条飞线。不得使用反例交付。
+
+回滚时从 [P3 工程包](../evidence/p3/lamp-20261221/revision/PCP-Lamp-P3-R1.zip) 解压到独立目录，保留同级文件，按 `verified.json` 的 `rollback` 核对包和 PCB 完整指纹。已逐文件比对两个工程包。以下命令在主仓根目录离线复查，依赖本机证据，无模型请求或工程写入。
+
+```powershell
+python -B -m unittest discover -s tests -p test_lamp_optimization.py -v
+python -B -m unittest discover -s tests -p test_lamp_routing.py -v
+$env:PYTHONPATH = (Get-Location).Path
+python -B evidence/p4/lamp-20261222/verify.py
+```
+
 ## 自主电路设计候选（P0-5）
 
 在 Windows 工作台提交并排序。独立复核请求返回的 `expected_leaves` 须通过 `review.check`，按本次报告编号保存为 `review-*.json`。仅有 checked 列表时仍可查看排序，不能自动取得执行权限。已有独立标注可放在该工单目录的 `current_review.json`。由可信宿主管理工单和审批，指纹不能验证签发人或识别整套旧快照。

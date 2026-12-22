@@ -104,7 +104,7 @@ def parallel_exclusions(lines, net):
     return forbidden
 
 
-def pathfind(start, tree, blocked, drill, via_cost, ground, forbidden):
+def pathfind(start, tree, blocked, drill, via_cost, ground, forbidden, *, smooth=False):
     """A* to the routed tree. Ground stubs may also terminate on a free plane via."""
     if blocked[start]:
         return []
@@ -139,6 +139,8 @@ def pathfind(start, tree, blocked, drill, via_cost, ground, forbidden):
             if forbidden and dx*x+dy*y in forbidden[dx,dy]:
                 continue
             bend = 36 if prev and prev[0] == layer and (x-prev[1], y-prev[2]) != (dx, dy) else 0
+            if smooth and bend and dx*(x-prev[1])+dy*(y-prev[2]) < 0:
+                continue
             new = cost + step + bend + (6 if layer else 0)
             if new < scores.get(target, float("inf")):
                 scores[target], parent[target] = new, node
@@ -161,19 +163,30 @@ def segments(path):
         i = j
 
 
-def route(pads, holes, strategy):
+def route(pads, holes, strategy, *, fixed=None, roots=None):
     lines, vias, log, failed = [], [], [], []
     nets = defaultdict(dict)
     for pin, p in pads.items():
         nets[p["net"]][pin] = (0, round(p["x"]*20), round(p["y"]*20))
     order = strategy["order"]
-    require(sorted(order) == sorted(n for n in nets if len(nets[n]) > 1), "incomplete net order")
+    active = [n for n in nets if len(nets[n]) > 1]
+    if fixed is not None:
+        lines = [l for l in fixed["lines"] if l[0] not in order]
+        vias = [v for v in fixed["vias"] if v[0] not in order]
+        log = [b for b in fixed["branches"] if b["net"] not in order]
+        require(order and not fixed["failed"] and {l[0] for l in lines} == set(active) - set(order)
+                and vias == fixed["vias"] and "GND" not in order,
+                "incomplete fixed copper")
+    require(sorted(order + list({l[0] for l in lines})) == sorted(active), "incomplete net order")
     for net in order:
         config = strategy["nets"][net]
         width = config["width_mm"]
         ground = net == "GND"
         remaining = nets[net].copy()
         blocked, drill = obstacles(pads, holes, lines, vias, net, width)
+        if fixed is not None:
+            # Local trials preserve the accepted ground plane and all drilled holes.
+            drill[:] = True
         for pin, node in remaining.items():
             if blocked[node]:
                 _, x, y = node
@@ -188,7 +201,7 @@ def route(pads, holes, strategy):
                 if pads[pin]["through"]:
                     tree.add(remaining.pop(pin))
         else:
-            root = "U1.8" if net == "+5V" else min(remaining)
+            root = "U1.8" if net == "+5V" else (roots or {}).get(net, min(remaining))
             if blocked[remaining[root]]:
                 failed.append(root)
                 continue
@@ -198,7 +211,8 @@ def route(pads, holes, strategy):
             pin = min(remaining, key=lambda k:(min((dist(remaining[k], p) for p in tree), default=0), k))
             if net == "+5V" and "C2.1" in remaining:
                 pin = "C2.1"
-            path = pathfind(remaining.pop(pin), tree, blocked, drill, strategy["via_cost_mm"]*200, ground, forbidden)
+            path = pathfind(remaining.pop(pin), tree, blocked, drill, strategy["via_cost_mm"]*200,
+                            ground, forbidden, smooth=fixed is not None)
             if not path:
                 failed.append(pin)
                 continue
@@ -211,7 +225,7 @@ def route(pads, holes, strategy):
                     vias.append([net, x/20, y/20, .3, .6])
                     mark(drill, Point(x/20, y/20), .68)
     metrics = {}
-    for net in order:
+    for net in (active if fixed is not None else order):
         traces = [l for l in lines if l[0] == net]
         metrics[net] = dict(mm=round(sum(dist(l[2:4], l[4:6]) for l in traces), 4),
                             bottom_mm=round(sum(dist(l[2:4], l[4:6]) for l in traces if l[1] == 2), 4),

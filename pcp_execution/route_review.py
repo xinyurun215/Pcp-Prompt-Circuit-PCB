@@ -106,7 +106,7 @@ def drills(data, plated=True):
     return holes
 
 
-def native(source, pcb, document, reference, args):
+def native(source, pcb, document, reference, args, *, move=None):
     # The editor leaves empty records for discarded line IDs when splitting tees.
     source = "\n".join(l for l in source.splitlines()
                         if not (l.startswith('{"type":"LINE",') and l.endswith("|||")))
@@ -114,6 +114,16 @@ def native(source, pcb, document, reference, args):
     opened, _ = extract(document, pcb)
     require(saved == opened, "file and opened document differ")
     original, old_footprints = extract(reference, pcb)
+    if move:
+        tag, = [p for (k,_),p in original.items() if k == "ATTR" and p["key"] == "Designator"
+                and p["value"] == "R10"]
+        uid = tag["parentId"]
+        x,y,angle = move["position"]
+        original["COMPONENT",uid].update(x=round(x/.0254,4), y=round(y/.0254,4), angle=angle)
+        tag["x"],tag["y"] = [round(v,4) for v in move["label"]]
+        for (kind,_), p in original.items():
+            if kind == "ATTR" and p["parentId"] == uid and p["key"] in ("Device","Footprint"):
+                p["angle"] = angle
     require(footprints == old_footprints and
             {k:v for k,v in saved.items() if k[0] not in ("LINE","VIA","POUR")} == original,
             "placement or pad change")
@@ -135,7 +145,10 @@ def native(source, pcb, document, reference, args):
     def paths(records):
         result = defaultdict(list)
         for net,layer,x,y,u,v,width in records:
-            result[net,layer,width].append(LineString([(x,y),(u,v)]))
+            # Compare in native 0.0001 mil units so merged diagonal tees stay collinear.
+            require(all(round(coord,4) == coord for coord in (x,y,u,v)), "off-grid centerline")
+            result[net,layer,width].append(LineString([(round(x*10000),round(y*10000)),
+                                                       (round(u*10000),round(v*10000))]))
         return result
 
     actual, expected = paths(lines), paths(args["lines"])
@@ -327,7 +340,8 @@ def verdict(report, drc, rats, p1):
     return dict(status="REJECT" if failures else "ROUTING_PASS", failures=failures, release=False)
 
 
-def review_copy(task, placement, qualified, rules, sources, project, folder, args, route):
+def review_copy(task, placement, qualified, rules, sources, project, folder, args, route, *,
+                move=None, placement_check=None):
     """Compare a reopened copy with its frozen placement, host primitives and actual exported copper."""
     from pcp_planning.__main__ import read_json
     from .constraints import evaluate
@@ -344,12 +358,16 @@ def review_copy(task, placement, qualified, rules, sources, project, folder, arg
     reference = placement / read_json(base / "project.json")["name"] / "pcb/PCB1.epcb2"
     require(route["binding"] == task.binding and not route["failed"], "unbound route")
     saved = native((project / "pcb/PCB1.epcb2").read_text(encoding="utf8"), args["pcb"],
-                   (folder / "doc.txt").read_text(encoding="utf8"), reference.read_text(encoding="utf8"), args)
+                   (folder / "doc.txt").read_text(encoding="utf8"), reference.read_text(encoding="utf8"),
+                   args, move=move)
     counts = read_json(folder / "parts.json")
     require(all(counts[k] == saved[k] for k in ("lines","vias")), "readback count mismatch")
     report = cam(folder / "cam.zip",task.pads,task.holes,dict(route,lines=saved.pop("traces_mm")))
     layout = read_json(placement / "layout.json")
     values = layout["candidates"][layout["selected"]]["measurements_mm"].copy()
+    if move:
+        require(placement_check and not placement_check["violations"], "invalid placement")
+        values = placement_check["measurements_mm"].copy()
     values.update({k:v for k,v in report["measurements"].items() if k != "per_net"})
     trials = dict(constraints_sha256=task.binding["constraints"],
                   candidates=dict(routed={k:[v,"mm"] for k,v in values.items()}))
