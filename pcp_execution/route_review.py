@@ -1,0 +1,359 @@
+"""Independent copper audit for JLCEDA Pro lamp CAM exports (metric 4.5 format)."""
+
+from collections import defaultdict
+from heapq import heappop, heappush
+import json
+import math
+import re
+from zipfile import ZipFile
+
+from shapely import LineString, Point, Polygon, box, get_parts, make_valid, union_all
+
+from .pin_review import require
+from .placement_review import extract
+
+
+def buffer(shape, radius):
+    return shape.buffer(radius, quad_segs=64)
+
+
+def flash(point, kind, dims):
+    x, y = point
+    w, h = dims[0], dims[-1]
+    if kind == "R":
+        return box(x-w/2, y-h/2, x+w/2, y+h/2)
+    if kind == "C" or w == h:
+        return buffer(Point(point), w/2)
+    a, b = max(0,w-h)/2, max(0,h-w)/2
+    return buffer(LineString([(x-a,y-b), (x+a,y+b)]), min(w,h)/2)
+
+
+def copper(data):
+    rows = data.decode().strip().splitlines()
+    require("%FSLAX45Y45*%" in rows and "%MOMM*%" in rows and rows[-1] == "M02*", "CAM format")
+    tools, shapes, flashes, tracks = {}, [], [], []
+    region = previous = None
+    drawing_tracks = False
+    for line in rows:
+        if line in ("G04 Track Start*", "G04 Track End*"):
+            drawing_tracks = line == "G04 Track Start*"
+        if not line or line.startswith("G04") or line in ("G75*", "M02*", "%FSLAX45Y45*%", "%MOMM*%"):
+            continue
+        tool = re.fullmatch(r"%ADD(\d+)([CRO]),([\d.X]+)\*%", line)
+        if tool:
+            tools[tool[1]] = tool[2], list(map(float, tool[3].split("X")))
+            continue
+        if line.startswith("G54D"):
+            kind, dims = tools[line[4:-1]]
+            continue
+        if line == "G36*":
+            require(region is None, "nested region")
+            region = []
+            continue
+        if line == "G37*":
+            require(region and region[0] == region[-1], "open copper region")
+            shapes.extend(p for p in get_parts(make_valid(Polygon(region))) if p.area)
+            region = None
+            continue
+        m = re.fullmatch(r"G0([13])X(-?\d+)Y(-?\d+)(?:I(-?\d+)J(-?\d+))?D0([123])\*", line)
+        require(m, "unsupported CAM instruction " + line)
+        x, y = point = int(m[2])/1e5, int(m[3])/1e5
+        if region is not None:
+            require(m[1] == "1" and m[6] == ("1" if region else "2"), "unsupported contour")
+            region.append(point)
+        elif m[6] == "3":
+            pad = flash(point, kind, dims)
+            flashes.append((point, pad))
+            shapes.append(pad)
+        elif m[6] == "1":
+            require(kind == "C" and previous is not None, "invalid trace")
+            path = [previous]
+            if m[1] == "3":
+                cx, cy = previous[0]+int(m[4])/1e5, previous[1]+int(m[5])/1e5
+                a = math.atan2(previous[1]-cy, previous[0]-cx)
+                span = (math.atan2(y-cy,x-cx)-a) % math.tau
+                r = math.dist(previous, (cx,cy))
+                require(abs(math.dist(point,(cx,cy))-r) < .00005 and span > 0, "arc")
+                for i in range(1,257):
+                    angle = a+span*i/257
+                    path.append((cx+r*math.cos(angle), cy+r*math.sin(angle)))
+            else:
+                if drawing_tracks:
+                    tracks.append((*previous, *point, dims[0]))
+            shapes.append(buffer(LineString([*path, point]), dims[0]/2))
+        previous = point
+    require(region is None, "incomplete CAM")
+    return union_all(shapes), flashes, tracks
+
+
+def drills(data, plated=True):
+    rows = data.decode().strip().splitlines()
+    require((";TYPE=PLATED" if plated else ";TYPE=NON_PLATED") in rows and "METRIC,LZ,0000.00000" in rows and rows[-1] == "M30", "drill file")
+    holes, tools = [], {}
+    for line in rows:
+        if line.startswith("T"):
+            if "C" in line:
+                key, diameter = line.split("C")
+                tools[key] = float(diameter)
+            else:
+                size = tools[line]
+        elif line.startswith("X"):
+            points = [tuple(map(float,p[1:].split("Y"))) for p in line.split("G85")]
+            holes.append(buffer(Point(points[0]) if len(points)==1 else LineString(points), size/2))
+        else:
+            require(line.startswith(";") or line in ("M48","METRIC,LZ,0000.00000","%","G05","G90","M30"),
+                    "unsupported drill operation")
+    return holes
+
+
+def native(source, pcb, document, reference, args):
+    # The editor leaves empty records for discarded line IDs when splitting tees.
+    source = "\n".join(l for l in source.splitlines()
+                        if not (l.startswith('{"type":"LINE",') and l.endswith("|||")))
+    saved, footprints = extract(source, pcb)
+    opened, _ = extract(document, pcb)
+    require(saved == opened, "file and opened document differ")
+    original, old_footprints = extract(reference, pcb)
+    require(footprints == old_footprints and
+            {k:v for k,v in saved.items() if k[0] not in ("LINE","VIA","POUR")} == original,
+            "placement or pad change")
+
+    def rules(text):
+        return {json.loads(h)["id"]:json.loads(v) for line in text.splitlines()
+                if line.startswith('{"type":"RULE",') for h,v in [line.removesuffix("|").split("||",1)]}
+
+    require(rules(source) == rules(reference) and len(rules(source)) == 16, "changed rules")
+    lines, vias, pours = [], [], []
+    for (kind, _), p in saved.items():
+        if kind == "LINE":
+            lines.append([p[k] for k in ("netName","layerId","startX","startY","endX","endY","width")])
+        if kind == "VIA":
+            require(p["viaType"] == "NORMAL", "via type")
+            vias.append([p[k] for k in ("netName","centerX","centerY","holeDiameter","viaDiameter")])
+        if kind == "POUR":
+            pours.append((p["netName"], p["layerId"]))
+    def paths(records):
+        result = defaultdict(list)
+        for net,layer,x,y,u,v,width in records:
+            result[net,layer,width].append(LineString([(x,y),(u,v)]))
+        return result
+
+    actual, expected = paths(lines), paths(args["lines"])
+    require(actual.keys() == expected.keys(), "changed net, layer or width")
+    for key, pieces in actual.items():
+        merged = union_all(pieces)
+        require(merged.equals(union_all(expected[key])) and
+                math.isclose(merged.length,sum(p.length for p in pieces)), "changed centerlines")
+    require(sorted(vias) == sorted(args["vias"])
+            and pours == [("GND",2)], "native copper mismatch")
+    return dict(lines=len(lines), vias=len(vias), rules=16, bottom="GND",
+                traces_mm=[[n,l,*(x*.0254 for x in coords)] for n,l,*coords in lines])
+
+
+def topology(layers, holes, pads, vias):
+    """Flood copper by physical contact only. Assign expected net labels afterwards."""
+    islands = {}
+    for side, layer in enumerate(layers):
+        for i, p in enumerate(get_parts(layer.difference(union_all(holes)))):
+            if p.area > 1e-8:
+                islands[side,i] = p
+    group = {k:k for k in islands}
+
+    def hit(side, shape):
+        matches = [k for k,p in islands.items() if k[0] == side and p.intersection(shape).area > 1e-7]
+        require(len(matches) == 1, "missing or ambiguous copper")
+        return matches[0]
+
+    for hole in holes:
+        ring = buffer(hole,.02).difference(hole)
+        a, b = (hit(side,ring) for side in (0,1))
+        require(all(ring.difference(islands[k]).area < 1e-6 for k in (a,b)), "missing plated annulus")
+        old, new = group[b], group[a]
+        group = {k:new if v == old else v for k,v in group.items()}
+
+    labels, members = defaultdict(set), defaultdict(lambda:defaultdict(list))
+    pending = list(holes)
+    for pin, p in pads.items():
+        point = Point(p["x"], p["y"])
+        if p["through"]:
+            match, = [h for h in pending if h.contains(point)]
+            pending.remove(match)
+            shape = buffer(match,.02)
+        else:
+            shape = buffer(point, .06)
+        key = group[hit(0, shape)]
+        labels[key].add(p["net"])
+        members[p["net"]][key].append(pin)
+    for net, x, y, drill, _ in vias:
+        match, = [h for h in pending if h.contains(Point(x,y))]
+        require(abs(match.bounds[2]-match.bounds[0]-drill)<.0001, "via drill")
+        pending.remove(match)
+        labels[group[hit(0, buffer(match,.02))]].add(net)
+    require(not pending, "surplus holes")
+    errors = []
+    for key in sorted(set(group.values())):
+        if len(labels[key]) != 1:
+            errors.append(["SHORT" if labels[key] else "ORPHAN",sorted(labels[key])])
+    for net, groups in members.items():
+        if len(groups) != 1:
+            errors.append(["OPEN",net,list(groups.values())])
+    for net, x, y, _, _ in vias:
+        if group[hit(0,buffer(Point(x,y),.18))] not in members[net]:
+            errors.append(["FLOATING_VIA",net,x,y])
+    plane = union_all([p for k,p in islands.items() if k[0] == 1 and group[k] in members["GND"]])
+    gap = min((p.distance(islands[j]) for k,p in islands.items() for j in islands
+               if k[0] == j[0] and labels[group[k]] != labels[group[j]]), default=None)
+    return dict(errors=errors, groups=len(set(group.values())), gap_mm=gap, ground_mm2=plane.area,
+                pins={net:list(g.values()) for net,g in members.items()}), plane
+
+
+def cam(archive, pads, cutouts, route):
+    with ZipFile(archive) as z:
+        top, front, top_tracks = copper(z.read("Gerber_TopLayer.GTL"))
+        bottom, back, bottom_tracks = copper(z.read("Gerber_BottomLayer.GBL"))
+        holes = drills(z.read("Drill_PTH_Through.DRL"))
+        unplated = drills(z.read("Drill_NPTH_Through.DRL"), plated=False)
+    locators = union_all(unplated)
+    require(len(unplated) == len(cutouts) and
+            locators.hausdorff_distance(union_all([buffer(Point(x,y),r) for x,y,r in cutouts])) < .0001,
+            "locator drill mismatch")
+    report, plane = topology([top.difference(locators),bottom.difference(locators)], holes, pads, route["vias"])
+    pad_copper = []
+
+    def take(flashes, point):
+        item = min(flashes, key=lambda row:math.dist(row[0],point))
+        require(math.dist(item[0],point) < .001, "CAM flash position")
+        flashes.remove(item)
+        return item[1]
+
+    for p in pads.values():
+        point = p["x"],p["y"]
+        pad_copper.append((p["net"],1,take(front,point)))
+        if p["through"]:
+            pad_copper.append((p["net"],2,take(back,point)))
+    for net,x,y,_,d in route["vias"]:
+        for flashes in (front,back):
+            shape = take(flashes,(x,y))
+            require(abs(shape.bounds[2]-shape.bounds[0]-d) < .001, "CAM via diameter")
+    require(not front and not back, "unaccounted flashes")
+    traces = []
+    for net,layer,x,y,u,v,w in route["lines"]:
+        candidates = top_tracks if layer == 1 else bottom_tracks
+        match = min(candidates, key=lambda t:math.dist(t,(x,y,u,v,w)))
+        require(math.dist(match,(x,y,u,v,w)) < .001, "missing CAM trace")
+        candidates.remove(match)
+        traces.append((net,layer,LineString([match[:2],match[2:4]]),match[4]))
+    require(not top_tracks and not bottom_tracks, "unaccounted traces")
+    report["track_locator_gap_mm"] = min(t.distance(locators)-w/2 for _,_,t,w in traces)
+    report["measurements"] = measurements(traces,pad_copper,plane)
+    report["measurements"]["U1.8_C2.1_path"] = bypass(traces, pads)
+    report["ground_plane_parts"] = len(list(get_parts(plane)))
+    return report
+
+
+def parallel_mm(a, b):
+    """Projected common length for parallel centerlines. Allow CAM coordinate rounding only."""
+    (x,y),(u,v) = a.coords
+    (i,j),(r,s) = b.coords
+    dx, dy = (u-x)/a.length, (v-y)/a.length
+    if abs(dx*(s-j)-dy*(r-i)) > .00004:
+        return 0
+    start, end = sorted([(i-x)*dx+(j-y)*dy, (r-x)*dx+(s-y)*dy])
+    overlap = min(end,a.length)-max(0,start)
+    return overlap if overlap > .00004 else 0
+
+
+def measurements(traces, pad_copper, plane):
+    metrics = {}
+    for net in sorted({n for n,_,_,_ in traces}):
+        own = [(l,t,w) for n,l,t,w in traces if n == net]
+        metrics[net] = dict(
+            width_min=min(w for _,_,w in own),
+            length=sum(t.length for _,t,_ in own),
+            gap=min(t.distance(s)-(w+z)/2 for l,t,w in own for n,k,s,z in traces if n!=net and l==k),
+            pad_gap=min(t.distance(p)-w/2 for l,t,w in own for n,k,p in pad_copper if n!=net and l==k),
+            off_plane=sum(t.difference(plane).length if l==1 else t.length for l,t,_ in own),
+            interruptions=[list(part.bounds) for l,t,_ in own for part in get_parts(t.difference(plane))
+                           if l==1 and part.length > 1e-5])
+    parallel = sum(parallel_mm(t,s) for n,_,t,_ in traces if n=="COMP_OUT"
+                   for m,_,s,_ in traces if m in ("V_REF","LIGHT_SENSE"))
+    return dict(per_net=metrics, track_width_min=min(m["width_min"] for m in metrics.values()),
+                track_gap_min=min(m["gap"] for m in metrics.values()),
+                pad_track_gap_min=min(m["pad_gap"] for m in metrics.values()),
+                U1_unguarded_parallel=parallel)
+
+
+def bypass(traces, pads):
+    """Length of the routed top-side bypass branch between pad landings, in mm."""
+    graph = defaultdict(list)
+    for net, layer, path, _ in traces:
+        if net == "+5V" and layer == 1:
+            a,b = path.coords
+            graph[a].append((path.length,b))
+            graph[b].append((path.length,a))
+
+    def landing(pin):
+        p = pads[pin]
+        center = p["x"], p["y"]
+        node = min(graph, key=lambda point:math.dist(point,center))
+        require(box(*p["bounds"]).contains(Point(node)), "missing bypass landing")
+        return node
+
+    queue, seen = [(0,landing("U1.8"))], set()
+    target = landing("C2.1")
+    while queue:
+        length, node = heappop(queue)
+        if node == target:
+            return length
+        if node not in seen:
+            seen.add(node)
+            for weight, next_node in graph[node]:
+                heappush(queue,(length+weight,next_node))
+    raise ValueError("no direct bypass path")
+
+
+def verdict(report, drc, rats, p1):
+    failures = list(report["errors"])
+    if (drc["state"] != "passed" or drc["failedItems"] or drc["totalCount"] or drc["violations"]):
+        failures.append(["DRC",drc["state"],drc["totalCount"]])
+    if rats["total"] or rats["hasMore"] or rats["items"]:
+        failures.append(["RATLINES",rats["total"]])
+    if report["ground_plane_parts"] != 1:
+        failures.append(["GROUND_PLANE",report["ground_plane_parts"]])
+    if report["track_locator_gap_mm"] < .3 or report["gap_mm"] < .1524:
+        failures.append(["CLEARANCE"])
+    if p1["status"] != "FEASIBLE":
+        failures.append(["P1",p1["status"]])
+    return dict(status="REJECT" if failures else "ROUTING_PASS", failures=failures, release=False)
+
+
+def review_copy(task, placement, qualified, rules, sources, project, folder, args, route):
+    """Compare a reopened copy with its frozen placement, host primitives and actual exported copper."""
+    from pcp_planning.__main__ import read_json
+    from .constraints import evaluate
+
+    base = placement / "reopen"
+    info = read_json(folder / "project.json")
+    require(info["uuid"] == args["project"] and info["name"] == project.name
+            and info["pcbs"][0]["uuid"] == args["pcb"], "wrong reopened copy")
+    require(read_json(folder / "schematic-drc.json") == [], "schematic DRC")
+    for name in ("netlist.json", "pcbnet.json"):
+        original = read_json(base / name)
+        require(info["uuid"] != original["projectId"] and read_json(folder / name) ==
+                dict(original, projectId=info["uuid"]), "netlist or rule change")
+    reference = placement / read_json(base / "project.json")["name"] / "pcb/PCB1.epcb2"
+    require(route["binding"] == task.binding and not route["failed"], "unbound route")
+    saved = native((project / "pcb/PCB1.epcb2").read_text(encoding="utf8"), args["pcb"],
+                   (folder / "doc.txt").read_text(encoding="utf8"), reference.read_text(encoding="utf8"), args)
+    counts = read_json(folder / "parts.json")
+    require(all(counts[k] == saved[k] for k in ("lines","vias")), "readback count mismatch")
+    report = cam(folder / "cam.zip",task.pads,task.holes,dict(route,lines=saved.pop("traces_mm")))
+    layout = read_json(placement / "layout.json")
+    values = layout["candidates"][layout["selected"]]["measurements_mm"].copy()
+    values.update({k:v for k,v in report["measurements"].items() if k != "per_net"})
+    trials = dict(constraints_sha256=task.binding["constraints"],
+                  candidates=dict(routed={k:[v,"mm"] for k,v in values.items()}))
+    p1 = evaluate(qualified,read_json(rules),sources,trials)["candidates"]["routed"]
+    drc, rats = read_json(folder / "drc.json"), read_json(folder / "rats.json")
+    return dict(verdict(report,drc,rats,p1), native=saved, copper=report, p1=p1,
+                drc=drc["totalCount"], ratlines=rats["total"])

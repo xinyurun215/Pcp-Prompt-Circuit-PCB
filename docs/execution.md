@@ -124,6 +124,33 @@ python -B -m unittest discover -s tests -p test_layout_agent.py -v
 
 最终工程见本机 [压缩包](../evidence/p2/accept-20261221/PCP-Lamp-P2-DeepSeek-B4.zip)，解压时保留目录结构。独立核对结果见 [记录](../evidence/p2/accept-20261221/verified.json) 与 [原生检查](../evidence/p2/accept-20261221/reopen/drc.json)。51 项未连接与 37 条飞线留给 P3。该样板通过布局阶段验收，整板仍为 `release=false`。写入和会话记录仅保存在本机，桌面端尚未集成自动绘板。
 
+## P3 自主分级布线
+
+本版从 P2 的 `677a3b79adb9` 和冻结网表 `a4ac77fd3dc2` 出发。模型可调用 `route_board`（分级试布）、`rip_up`（拆线重布）、`submit_route`（提交候选）。`routing_agent.load_task` 复核 P0、P1 与 P2 输入，`lamp_routing` 用 0.05 mm 网格和 A*（启发式寻路）绕开焊盘、定位孔及异网铜，优先接 U1.8 到 C2.1，地线就近接底层地铜。比较器输入与输出禁止平行投影，保守地连有隔离的投影也排除。不调用内置自动布线。模型没有工程写权限。
+
+**搜索与修订。** 本机记录根目录为 `evidence/p3/lamp-20261221/`。首轮 0.1 mm 网格无法接通 CC1 和 CC2。第二轮细化网格后可布通，仍有输入输出平行走线。第三轮加入方向限制，独立副本重开仍有 5 条 +5V 对定位孔的间距违规，最近 0.211 mm。原生线对孔下限约 0.30 mm，寻路器改用 0.32 mm 避让。保留原工程规则。前三轮原始响应在 `model/`、`model2/`、`model3/`。
+
+在 `revision/` 中，取第三轮前两次工具调用的原始参数重算，由 DeepSeek 重新选稿。分级说明中的首稿理由仅描述初稿，实际顺序、换层代价和路径以结构化字段及回读为准。CC1、CC2 各自下拉，USB 数据脚独立未接，本板没有需控阻或等长的差分走线。U1 为比较器。六种局部顺序比较见 `model/02/evidence.json`。最终顺序先接 CC1、CC2，再接 +5V。
+
+| 修正寻路器后的候选 | 未完成分支 | 非地过孔 / 总过孔 | 底层走线 | 总线长 |
+| --- | ---: | ---: | ---: | ---: |
+| 首稿 | 0 | 4 / 12 | 5.656 mm | 163.186 mm |
+| 重布后 | 0 | 0 / 8 | 0 mm | 161.304 mm |
+
+**工程验收。** 可信宿主通过 `routing_agent.replay_route` 复算轨迹，`routing_io.routing_call` 核对授权副本、原板指纹与回放结果。官方 CLI（命令行接口）在独立工程创建走线、过孔及底层地铜，保存关闭后另开会话。`route_review.review_copy` 比较磁盘、重开文档、逐脚网表和规则，按网络、层、线宽核对中心线并允许编辑器在支路处拆分等价线段。独立读取 Gerber（光绘）铜层、镀孔、槽孔和非镀孔，先按实际铜接触和孔壁合并连通区域，再对照冻结脚位标记网络。解析仅支持此次双层样板的公制导出子集，遇到未知指令停止。
+
+- 终版 82 段顶层线，8 个 0.30 / 0.60 mm 接地过孔，底层地铜连成一片。最小线宽 0.25 mm，异网线距 0.20 mm，焊盘到异网线最小 0.189 mm，线到定位孔最小 0.607 mm。U1 输入输出平行投影 0，U1.8 至 C2.1 顶层去耦走线 2.141 mm。P1 的 12 条硬约束及 1 项软目标均有测量值。
+- C2.2 与 U1.4 经各自地过孔接同一地平面。比较器输出、反馈、LED 驱动及 CC 线的中心线下方均有地铜。+5V、LIGHT_SENSE、V_REF 局部投影缺口位于 RV1、R2 的通孔焊盘避空区，位置与长度见 `good.copper.measurements.per_net`。光敏线长约 38.28 mm，后续可评估绕行。此处仅核对几何回流条件，尚未仿真或实测噪声、压降、载流、温升及光照响应。
+- 断铜副本删除 LED_K 两段线，保持原理图和网表。重开后原生报 2 项未连接、1 条飞线。独立铜检查从 17 组变为 18 组，识别 D1.2 与 R4.1 分离。P1 尺寸约束仍可通过，连通检查独立拒绝该副本。
+
+[通过版工程](../evidence/p3/lamp-20261221/revision/PCP-Lamp-P3-R1.zip) · [重开截图](../evidence/p3/lamp-20261221/revision/reopen/native.png) · [正反例记录](../evidence/p3/lamp-20261221/revision/verified.json)。本机离线复查可在仓库根目录运行以下命令。工程包解压时保留同级目录。未授权生产或下单。
+
+```powershell
+python -B -m unittest discover -s tests -p test_lamp_routing.py -v
+$env:PYTHONPATH = (Get-Location).Path
+python -B evidence/p3/lamp-20261221/revision/verify.py
+```
+
 ## 自主电路设计候选（P0-5）
 
 在 Windows 工作台提交并排序。独立复核请求返回的 `expected_leaves` 须通过 `review.check`，按本次报告编号保存为 `review-*.json`。仅有 checked 列表时仍可查看排序，不能自动取得执行权限。已有独立标注可放在该工单目录的 `current_review.json`。由可信宿主管理工单和审批，指纹不能验证签发人或识别整套旧快照。
