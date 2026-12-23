@@ -2,7 +2,7 @@
 
 面向 PCB 设计的 Agent 执行框架：模型做决策，程序做几何计算、校验和回读。
 
-<img alt="Python: 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776AB"> <img alt="平台: Windows" src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows-0078D4"> <img alt="EDA: 嘉立创EDA专业版" src="https://img.shields.io/badge/EDA-%E5%98%89%E7%AB%8B%E5%88%9BEDA%E4%B8%93%E4%B8%9A%E7%89%88-0A66FF"> <img alt="模型: DeepSeek" src="https://img.shields.io/badge/%E6%A8%A1%E5%9E%8B-DeepSeek-4D6BFE"> <img alt="赛道: AI Agent" src="https://img.shields.io/badge/%E8%B5%9B%E9%81%93-AI%20Agent-8A2BE2">
+<img alt="Python: 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776AB"> <img alt="平台: Windows" src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Windows-0078D4"> <img alt="EDA: 嘉立创EDA专业版" src="https://img.shields.io/badge/EDA-%E5%98%89%E7%AB%8B%E5%88%9BEDA%E4%B8%93%E4%B8%9A%E7%89%88-0A66FF"> <img alt="模型: DeepSeek" src="https://img.shields.io/badge/%E6%A8%A1%E5%9E%8B-DeepSeek-4D6BFE"> <img alt="赛道: AI Agent" src="https://img.shields.io/badge/%E8%B5%9B%E9%81%93-AI%20Agent-8A2BE2"> <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-green"></a>
 
 ## 目录
 [当前成果](#当前成果) · [架构](#架构) · [快速开始](#快速开始) · [模块](#模块) · [文档](#文档) · [路线图](#路线图)
@@ -82,5 +82,9 @@ python -B -m unittest discover -s tests -p test_constraints.py -v
 
 > [!IMPORTANT]
 > 目前只在一块双层夜灯样板上验收。实物未打样实测。真实模型回执和工程文件保存在本机，尚未随仓库发布。换板通用性和多层板尚未验证。
+
+## 许可证
+
+本项目以 [MIT License](LICENSE) 开源。
 
 #嘉立创EDA AI生态热身赛
