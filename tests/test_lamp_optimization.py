@@ -7,6 +7,7 @@ from shapely import LineString
 
 from pcp_execution.lamp_optimization import SENSE, FEEDBACK, congestion, score
 from pcp_execution.lamp_routing import route
+from pcp_execution.lamp_layout import EXAMPLE
 from pcp_execution.optimization_agent import OptimizationTask, expand, submit
 from pcp_execution.optimization_io import optimization_call
 from pcp_requirements.order import fingerprint
@@ -49,7 +50,7 @@ class OptimizationTests(unittest.TestCase):
             self.assertIsNone(score(dict(base,total_mm=18,**change),base))
 
     def test_stagnation_expands_then_ties_keep_parent(self):
-        task = OptimizationTask(SimpleNamespace(base=baseline(),binding={},task=SimpleNamespace(
+        task = OptimizationTask(SimpleNamespace(base=baseline(),binding={},target=SENSE,profile=EXAMPLE,movable="R10",task=SimpleNamespace(
             pads={k:dict(net=SENSE) for k in ("A","B")})))
         row = dict(score=score(baseline(),baseline()))
         event = dict(result=dict(rows=[row]),args=dict(zone="nearby"))
@@ -67,14 +68,16 @@ class OptimizationTests(unittest.TestCase):
     def test_replay_and_movement_approval_are_separate(self):
         source = b"p3"
         digest = sha256(source).hexdigest()
-        trials = SimpleNamespace(binding=dict(parent_pcb=digest))
+        trials = SimpleNamespace(binding=EXAMPLE.bind(dict(parent_pcb=digest)), profile=EXAMPLE)
         choice = dict(score=[1],route=dict(failed=[]),position=[1,2,90],order=[SENSE,FEEDBACK])
         approval = dict(project="copy",parent_project="parent",pcb="board",move_R10=False,
-                        source_pcb=digest,choice=fingerprint(choice))
+                        source_pcb=digest,choice=fingerprint(choice),board_sha256=EXAMPLE.digest)
         def call(a=approval, replay=choice):
             return optimization_call(a,source,trials,choice,replay,"copy","board")
         with self.assertRaisesRegex(ValueError,"movement not approved"):
             call()
+        with self.assertRaisesRegex(ValueError,"unapproved board profile"):
+            call(dict(approval,board_sha256="another board"))
         with self.assertRaisesRegex(ValueError,"unverified selection"):
             call(replay=dict(choice,position=[1,3,90]))
         with self.assertRaisesRegex(ValueError,"wrong copy"):

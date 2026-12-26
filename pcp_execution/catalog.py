@@ -21,6 +21,8 @@ BRANDS = {
     "global connector technology": "gct", "senba sensing tech": "森霸",
     "stmicroelectronics": "st", "st(意法半导体)": "st",
     "alpha & omega semicon": "aos", "hubei kento elec": "kento",
+    "samsung(三星)": "samsung electro-mechanics", "xfcn(兴飞)": "xfcn",
+    "yxc(扬兴晶振)": "yxc crystal oscillators", "韩国韩荣": "korean hroparts elec",
 }
 
 

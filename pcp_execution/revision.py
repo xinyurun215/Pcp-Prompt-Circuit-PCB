@@ -12,11 +12,10 @@ from .design import (DesignTask, compact, design_progress, identity, load_plan, 
                      reference_issues, run_design, schema_issues, submission_schema)
 from .eda_library import LABEL
 from .pin_review import require
-from .polarity import dark_on
 from .registry import Registry, Tool, Validator, obj
 from .review import review
 from .risk import assess_design
-from . import catalog
+from . import catalog, controller
 
 
 def read_candidate(folder, run):
@@ -43,7 +42,7 @@ def inventory(design):
     return {p["ref"]: (identity(p), p["value"], sorted(p["modules"])) for p in design["parts"]}
 
 
-def audit(folder, data, events, *, cache=None, dc=None):
+def audit(folder, data, events, *, cache=None, dc=None, source_dir=None):
     inputs, plan, _ = load_plan(folder)
     d = json.loads(data.decode("utf8"), object_pairs_hook=unique_fields, parse_constant=reject_constant)
     hardware = {m["id"] for m in plan["modules"] if m["kind"] in ("hardware", "inverter")}
@@ -51,7 +50,8 @@ def audit(folder, data, events, *, cache=None, dc=None):
     missing = schema_issues(submission_schema(*args), d)
     require(not missing or Validator(submission_schema(*args, legacy=True)).is_valid(d),
             "invalid_submission_schema")
-    r = review(data, report=plan, cache=cache, dc=dc, **inputs)
+    controller_mode = dc is not None and dc.get("schema") == controller.SCHEMA
+    r = review(data, report=plan, cache=cache, dc=None if controller_mode else dc, **inputs)
     parts = d["parts"]
     errors = r["errors"]
     coverage = {m: sorted(p["ref"] for p in parts if m in p["modules"]) for m in sorted(hardware)}
@@ -67,6 +67,11 @@ def audit(folder, data, events, *, cache=None, dc=None):
         for key in requirements
     }
     r["unmapped"] = [key for key, modules in r["requirement_modules"].items() if not modules]
+    if controller_mode:
+        deferred = [key for key in r["unmapped"] if key in dc.get("integration_ids", []) and
+                    {m["kind"] for m in plan["modules"] if key in m["requirement_ids"]} == {"integration"}]
+        r["integration_pending"] = deferred
+        r["unmapped"] = [key for key in r["unmapped"] if key not in deferred]
     records = {}
     conflicts = set()
     for event in events:
@@ -100,17 +105,20 @@ def audit(folder, data, events, *, cache=None, dc=None):
                 errors.append(f"{ref}.{a['number']} NC connected")
             elif not nc and degree[a["net"]] < 2:
                 errors.append(f"{ref}.{a['number']} dangling net " + a["net"])
-    keys = {n.get("key") for n in requirements.values()}
-    if {"below_threshold_on", "above_threshold_off"} <= keys:
+    # Requirement identifiers are opaque. Only a host-selected evaluator may
+    # infer circuit behavior or evaluate a transfer function.
+    if controller_mode and not errors:
         try:
-            check = r["polarity"] = dark_on(parts)
-        except (ValueError, KeyError, IndexError) as exc:
-            r["polarity_unverified"] = str(exc)
+            require(dc.get("plan_sha256") == r["plan_sha256"], "controller plan binding mismatch")
+            require(source_dir is not None, "missing controller evidence directory")
+            result = controller.evaluate(d, dc, Path(source_dir))
+        except (OSError, ValueError, LookupError, TypeError, AttributeError, ArithmeticError) as exc:
+            r["unsupported"] = "controller: " + str(exc)
         else:
-            for case in check["cases"]:
-                if case["led_on"] != case["expected_on"]:
-                    errors.append(f"{check['comparator']} {case['light']} threshold: "
-                                  f"LED on={case['led_on']}, expected {case['expected_on']}")
+            if r.get("unsupported") == "no electrical evaluator for this plan":
+                del r["unsupported"]
+            r["controller"] = result
+            errors.extend(result["errors"])
     assess_design(d, r)
     return r
 
@@ -160,6 +168,8 @@ class RepairTask(DesignTask):
                              submission_issues=report["submission_issues"])
         if "dc" in report:
             self.contract["dc"] = dc_feedback(report)
+        if "controller" in report:
+            self.contract["controller"] = report["controller"]
         submit = self.registry.tools["submit_design"]
 
         def corrected(task, args, memory):
@@ -181,7 +191,8 @@ class RepairTask(DesignTask):
         self.registry = Registry(replace(submit, handler=corrected, ready=lambda t, m: True), reselect, ask)
 
 
-def revise(folder, run, out, *, repairs=0, cache=None, dc=None, send=None, progress=None, stop=None):
+def revise(folder, run, out, *, repairs=0, cache=None, dc=None, send=None, progress=None, stop=None,
+           source_dir=None):
     require(type(repairs) is int and repairs >= 0, "invalid_budget")
     folder, run, out = map(Path, (folder, run, out))
     data, source, events = read_candidate(folder, run)
@@ -201,7 +212,8 @@ def revise(folder, run, out, *, repairs=0, cache=None, dc=None, send=None, progr
             progress(f"独立审核 · 第 {index + 1} 版")
         require((run / "design.json").read_bytes() == original, "changed_candidate")
         params = dict(dc, design=fingerprint(design)) if dc is not None else None
-        report = audit(folder, data, events, cache=cache, dc=params)
+        report = audit(folder, data, events, cache=cache, dc=params,
+                       source_dir=source_dir or run / "controller-evidence")
         require(report["plan_sha256"] == read_json(run / "binding.json")["plan_sha256"], "changed_plan")
         report["parent_sha256"] = history[-1]["design_sha256"] if history else None
         store(out / f"review-{index:02d}.json", report)
@@ -253,8 +265,10 @@ def main():
     parser.add_argument("--cache", type=Path)
     args = parser.parse_args()
     try:
+        params = args.dc or args.run / "parameters.json"
         result = revise(args.inputs, args.run, args.out, repairs=args.repairs, cache=args.cache,
-                        dc=read_json(args.dc) if args.dc else None, progress=print)
+                        dc=read_json(params) if args.dc or params.is_file() else None, progress=print,
+                        source_dir=params.parent / "controller-evidence")
     except (ValueError, OSError, TypeError, LookupError) as exc:
         parser.error(str(exc))
     print(result["stop_reason"], result["reviews"][-1]["status"], "release=False")

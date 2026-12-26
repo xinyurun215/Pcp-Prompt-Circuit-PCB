@@ -1,7 +1,7 @@
 """Conditional polarity check for an analog dark-on lamp, independent of the BOM."""
 import re
 
-from .lamp_review import ohms, one
+from .pin_review import ohms, one
 from .pin_review import norm, require
 
 

@@ -6,7 +6,9 @@ from shapely import LineString, Polygon, box, union_all
 from pcp_execution.lamp_routing import obstacles, parallel_exclusions, pathfind, route, segments
 from pcp_execution.route_review import copper, parallel_mm, topology, verdict
 from pcp_execution.routing_agent import RoutingTask, submit
+from pcp_execution.board_profile import BoardProfile
 from pcp_execution.routing_io import routing_call
+from pcp_requirements.order import fingerprint
 
 
 class LampRoutingTests(unittest.TestCase):
@@ -53,7 +55,7 @@ class LampRoutingTests(unittest.TestCase):
             route(pads,[],dict(plan,order=[]))
 
     def test_model_cannot_write_or_submit_open_board(self):
-        task = RoutingTask({"a":dict(net="A"),"b":dict(net="A")},[],{})
+        task = RoutingTask({"a":dict(net="A"),"b":dict(net="A")},[],{},BoardProfile([16,12],None))
         self.assertEqual(list(task.registry.allowed(task,[])),["route_board"])
         with self.assertRaisesRegex(ValueError,"tool_not_allowed"):
             task.execute("write",{},[])
@@ -66,6 +68,7 @@ class LampRoutingTests(unittest.TestCase):
         digest = sha256(source).hexdigest()
         approval = dict(project="copy",parent_project="parent",pcb="pcb",source_pcb=digest)
         plan = dict(binding=dict(pcb=digest),failed=[],lines=[["A",1,0,0,2.54,0,.254]],vias=[])
+        approval["route_sha256"] = fingerprint(plan)
         def build(board=source, replay=plan, target=approval):
             return routing_call(target,board,plan,replay,"copy","pcb")
         code,args = build()

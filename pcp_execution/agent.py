@@ -83,13 +83,14 @@ class PinTask(RegisteredTask):
 class CircuitTask(RegisteredTask):
     """The caller supplies the design; the model cannot supply numerical results."""
 
-    def __init__(self, project, *, cache=None, evidence=None, data=None, dc=None):
+    def __init__(self, project, *, cache=None, evidence=None, data=None, dc=None, evaluator=None):
         self.inputs, self.report, self.d = project
         require(
             (cache is None) == (evidence is None), "cache and evidence must be paired"
         )
         self.cache, self.evidence, self.data = cache, evidence, data
         self.dc = dc
+        self.evaluator = evaluator
         self.registry = legacy_registry()
         self.permissions = {"calculate", "record"}
         self.contract = {
@@ -102,6 +103,9 @@ class CircuitTask(RegisteredTask):
             design=fingerprint(self.d),
             catalog=fingerprint(TABLE),
         )
+        if evaluator is not None:
+            require(dc is None, "conflicting electrical models")
+            self.binding["evaluator"] = evaluator.__module__ + "." + evaluator.__qualname__
         if dc is not None:
             self.binding["dc_sha256"] = fingerprint(dc)
         if evidence is not None:
@@ -175,6 +179,7 @@ class CircuitTask(RegisteredTask):
             cache=self.cache,
             evidence=self.evidence,
             dc=self.dc,
+            evaluator=self.evaluator,
             **self.inputs,
         )
         result = dict(
@@ -185,6 +190,8 @@ class CircuitTask(RegisteredTask):
             clarification=r["clarification"],
             report_sha256=fingerprint(r),
         )
+        if "metrics" in r:
+            result["metrics"] = r["metrics"]
         if "dc" in r:
             rows = r["dc"]["rows"]
             result["dc"] = dict(
@@ -198,11 +205,6 @@ class CircuitTask(RegisteredTask):
                 },
                 assumptions=r["dc"]["assumptions"],
                 inputs_sha256=r["dc_sha256"],
-            )
-        if r.get("runs"):
-            result["trip_lx"] = [x["trip_lx"] for x in r["runs"]]
-            result["failed_lx"] = sorted(
-                {a["lx"] for x in r["runs"] for a in x["rows"] if not a["passed"]}
             )
         return result, None
 

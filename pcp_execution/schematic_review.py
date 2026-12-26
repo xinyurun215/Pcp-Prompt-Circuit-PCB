@@ -57,13 +57,16 @@ def freeze(qualified, review, folder):
     parts = {p["ref"]: p for p in design["parts"]}
     plan = read_json(folder / "drawing-plan.json")
     approval = read_json(folder / "approval.json")
+    summary = read_json(qualified / "summary.json")
+    if "libraries_sha256" in summary:
+        libraries = read_json(qualified / "libraries.json")
+        require(summary["libraries_sha256"] == fingerprint(libraries)
+                and summary["review_sha256"] == fingerprint(review), "stale evidence")
+        return freeze_export((qualified / "design.json").read_bytes(), review, libraries, plan, approval, folder)
     require(approval["drawing_sha256"] == sha256((folder / "drawing-plan.json").read_bytes()).hexdigest()
             and approval["design_sha256"] == plan["design_sha256"] == review["design_sha256"] == digest
             and approval["plan_sha256"] == plan["plan_sha256"] == review["plan_sha256"]
             == read_json(qualified / "summary.json")["plan_sha256"], "stale drawing")
-    netlist = read_json(folder / "netlist.json")
-    require(netlist["projectId"] == read_json(folder / "created.json")["id"], "wrong project")
-    require(read_json(folder / "passed.json") is True and read_json(folder / "drc.json") == [], "schematic DRC")
     libraries = {}
     for ref, part in parts.items():
         evidence = review["component_evidence"][ref]
@@ -73,6 +76,41 @@ def freeze(qualified, review, folder):
                 and binding["part_sha256"] == fingerprint(part) and lib["state"] == "matched",
                 "stale component " + ref)
         libraries[ref] = lib
+    return _freeze_export(parts, libraries, plan, approval, folder)
+
+
+def review_schematic_only(design, report, libraries, symbols, sections, formal_plan, approval, folder):
+    """Rebuild the scope-limited plan and check a reopened export without qualifying a PCB."""
+    import json
+    from .schematic_io import schematic_only_plan, write_calls
+
+    plan = schematic_only_plan(design, report, libraries, symbols, sections, formal_plan=formal_plan,
+                               authorization=approval["authorization"])
+    write_calls(plan, approval)
+    parts = {p["ref"]: p for p in json.loads(design)["parts"]}
+    export = _freeze_export(parts, libraries, plan, approval, folder)
+    return dict(export, scope="schematic_only", design_status=report["status"], review_sha256=fingerprint(report))
+
+
+def freeze_export(design, report, libraries, plan, approval, folder):
+    """Revalidate the drawing and raw candidate before freezing the native export."""
+    import json
+    from .schematic_io import write_calls
+
+    write_calls(plan, approval)
+    require(sha256(design).hexdigest() == plan["design_sha256"] == report["design_sha256"]
+            and fingerprint(report) == plan["review_sha256"] and report["status"] == "DESIGN_PASS"
+            and report["checks_passed"] and report["plan_sha256"] == plan["plan_sha256"], "stale review")
+    parts = {p["ref"]:p for p in json.loads(design)["parts"]}
+    require(parts.keys() == libraries.keys() and all(lib["state"] == "matched" for lib in libraries.values()),
+            "unverified library")
+    return _freeze_export(parts, libraries, plan, approval, folder)
+
+
+def _freeze_export(parts, libraries, plan, approval, folder):
+    netlist = read_json(folder / "netlist.json")
+    require(netlist["projectId"] == read_json(folder / "created.json")["id"], "wrong project")
+    require(read_json(folder / "passed.json") is True and read_json(folder / "drc.json") == [], "schematic DRC")
     pins, errors = compare(parts, libraries, netlist, read_json(folder / "inspect.json"))
     require(not errors, str(errors))
     nets = {}
@@ -81,6 +119,6 @@ def freeze(qualified, review, folder):
             nets.setdefault(net, []).append(ref + "." + number)
     require({k: sorted(v) for k, v in nets.items()} == {k: sorted(v) for k, v in plan["nets"].items()}
             and all(len(nets[k]) == 1 for k in plan["isolated_nc"]), "drawing net mismatch")
-    return dict(design_sha256=digest, drawing_sha256=approval["drawing_sha256"], project=netlist["projectId"],
+    return dict(design_sha256=plan["design_sha256"], drawing_sha256=approval["drawing_sha256"], project=netlist["projectId"],
                 netlist_sha256=sha256((folder / "netlist.json").read_bytes()).hexdigest(), pins=pins,
                 devices={ref: lib["component"] for ref, lib in libraries.items()}, release=False)

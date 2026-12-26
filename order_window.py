@@ -183,6 +183,22 @@ def audit_text(report):
             lines.append(label + " · " + "、".join(refs))
     for gap in report.get("dc_pending", []):
         lines.append(f"参数待核 · {gap['parameter']} · {gap['supply_V']} V · {gap['reason']}")
+    if checks := report.get("controller"):
+        labels = dict(dissipation_W="稳压损耗 W", junction_C="结温 ℃", dropout_margin_V="压差余量 V",
+                      input_upper_F="输入电容上限 F", reset_s="复位时间常数 s", load_pF="晶体负载 pF",
+                      load_low_pF="负载下限 pF", load_high_pF="负载上限 pF", clock_Hz="时钟 Hz",
+                      divider="串口分频", baud="波特率", baud_error_pct="波特率误差 %")
+        for label, section in (("电源估算", "power"), ("时钟与接口估算", "signal")):
+            values = checks[section]
+            if values:
+                lines.append(label + " · " + "，".join(f"{labels.get(k,k)}={v:.6g}" for k,v in values.items()))
+        lines.extend("工况假设 · " + note for note in checks["conditions"]["assumptions"])
+        if usb := checks.get("usb_input"):
+            lines.append(f"USB 直连电容余量 {usb['margin_F']*1e6:.3g} µF，稳压后标称总电容 "
+                         f"{usb['downstream_nominal_F']*1e6:.4g} µF，热插拔浪涌待实测")
+        lines.extend(f"待核 · {key} · {reason}" for key,reason in checks["pending"].items())
+    if report.get("integration_pending"):
+        lines.append(f"待整板集成验证 · {len(report['integration_pending'])} 项")
     for item in report["deferred_checks"]:
         label = "待实测" if item["kind"] == "bench" else "资料提醒"
         lines.append(label + " · " + "、".join(item["refs"]) + " · " + item["reason"])

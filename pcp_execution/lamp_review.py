@@ -1,20 +1,16 @@
 import re
-import math
 import numpy as np
-from .pin_review import require
+from .pin_review import require, ohms, one
 
 
-def ohms(part):
-    m = re.match(r"^(\d+(?:\.\d+)?)\s*([kKM]?)(?:Ω|ohm|\s|$)", part["value"])
-    require(m, "unreadable resistance")
-    r = float(m[1]) * {"": 1, "k": 1000, "K": 1000, "M": 1e6}[m[2]]
-    require(math.isfinite(r) and r > 0, "bad resistance")
-    return r
+def evaluate(design, parts, plan, report):
+    """Explicit evaluator for the historical illuminance fixture."""
+    from .lamp import specification
 
-
-def one(items):
-    require(len(items) == 1, "missing or ambiguous component/parameter")
-    return items[0]
+    analyze(design, parts, specification(plan), report)
+    runs = report.get("runs", [])
+    return dict(trip_lx=[x["trip_lx"] for x in runs],
+                failed_lx=sorted({a["lx"] for x in runs for a in x["rows"] if not a["passed"]}))
 
 
 def network(parts):

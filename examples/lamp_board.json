@@ -1,0 +1,19 @@
+{
+  "size_mm": [40, 30],
+  "fixed": {"J1": [20, 4.973122, 0]},
+  "overhang": {"J1": "bottom"},
+  "measure": {"J1_center_x": ["J1","x"], "J1_left_slot_y": ["J1.4","y"], "J1_right_slot_y": ["J1.3","y"]},
+  "loops": [["U1.8","C2.1","C2.2","U1.4"]],
+  "separate": [["R2","D1"]],
+  "weights": {"bypass_mm":7, "loop_mm2":0.35, "estimated_mm":0.22, "congestion":15, "blocked_pads":8, "separation_mm":-1.2},
+  "zones": {"ambient_light_sensor":[5.6,23.4],"onboard_led_driver":[34.4,21.9],"threshold_reference":[10.8,10.8],"comparator_logic":[20,19.2],"usb_power_input":[20,9]},
+  "plane": "GND",
+  "widths_mm": [0.2,0.25,0.3],
+  "net_widths_mm": {"GND":[0.25,0.3],"+5V":[0.25,0.3]},
+  "priority": {"+5V":["U1.8","C2.1"]},
+  "avoid_parallel": [["COMP_OUT","LIGHT_SENSE"],["COMP_OUT","V_REF"]],
+  "parallel_metric": "U1_unguarded_parallel",
+  "sensitive_gap_mm": 0.85,
+  "paths": {"U1.8_C2.1_path":["+5V","U1.8","C2.1"]},
+  "optimization": {"target":"LIGHT_SENSE","local":["LIGHT_SENSE","FB_MID","COMP_OUT"],"movable":"R10","anchor":"U1.3"}
+}

@@ -163,8 +163,16 @@ class TestAgent(unittest.TestCase):
             read_json(self.base / "run/02/metrics.json")["error"], "no_progress"
         )
 
-    def test_electrical(self):
+    def test_module_names_do_not_select_an_evaluator(self):
         task = CircuitTask(fixture_project(REV))
+        facts, _ = task.calculate()
+        self.assertEqual(facts["status"], "HOLD")
+        self.assertNotIn("metrics", facts)
+        self.assertIsNone(facts["clarification"])
+
+    def test_electrical(self):
+        from pcp_execution.lamp_review import evaluate
+        task = CircuitTask(fixture_project(REV), evaluator=evaluate)
         r = self.play(
             [
                 response("calculate_circuit", dict(target="current_design")),
@@ -175,7 +183,7 @@ class TestAgent(unittest.TestCase):
         self.assertEqual(r["status"], "REJECT")
         self.assertFalse(r["release"])
         facts = restore(task, self.base / "run")[0][0]["result"]
-        self.assertEqual(facts["failed_lx"], [24.9, 24.99])
+        self.assertEqual(facts["metrics"]["failed_lx"], [24.9, 24.99])
         self.assertEqual(facts["clarification"]["status"], "pending")
 
 

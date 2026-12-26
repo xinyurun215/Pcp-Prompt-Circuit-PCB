@@ -1,0 +1,12 @@
+{
+  "size_mm":[40,30], "plane":"GND",
+  "fixed":{"J1":[20,4.2,0],"J2":[9,27,0],"J3":[34,27,0]},
+  "overhang":{"J1":"bottom"},
+  "zones":{"mcu_core":[22,16],"regulator_3v3":[7,10],"usbc_power_input":[23,6],"swd_debug":[9,27],"uart_interface":[34,27]},
+  "loops":[["U1.24","C1.1","C1.2","U1.23"],["U1.48","C2.1","C2.2","U1.47"],["U1.9","C4.1","C4.2","U1.8"],["U1.36","C3.1","C3.2","U1.35"],["U1.5","Y1.1","Y1.2","U1.6"]],
+  "weights":{"bypass_mm":6,"loop_mm2":0.3,"estimated_mm":0.2,"blocked_pads":8,"congestion":12},
+  "net_widths_mm":{"+5V":[0.25,0.30],"+3V3":[0.25,0.30],"GND":[0.25,0.30]},
+  "priority":{"+5V":["U2.3","C6.1"],"+3V3":["U2.2","C7.1"]},
+  "paths":{"input_bypass_mm":["+5V","U2.3","C6.1"]},
+  "optimization":{"target":"NRST","local":["NRST","OSC_IN"]}
+}

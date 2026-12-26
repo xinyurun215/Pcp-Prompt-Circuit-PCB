@@ -52,10 +52,19 @@ def review(layout, candidate, netlist, frozen, pcb, disk, document, readback, dr
     saved, footprints = extract(disk, pcb)
     current, _ = extract(document, pcb)
     if "connector_sha256" in layout:
-        connector = next(c for c in netlist["components"].values() if c["props"]["Designator"] == "J1")
+        # Older archives bind the local revision by its geometry fingerprint.
+        matches = [c for c in netlist["components"].values() if
+                   fingerprint(geometry(disk,c["props"]["Footprint"])) == layout["connector_sha256"]]
+        require(len(matches) == 1, "missing or ambiguous connector")
+        connector = matches[0]
         require(fingerprint(geometry(disk, connector["props"]["Footprint"])) == layout["connector_sha256"],
                 "changed connector geometry")
     require(current == saved, "reopened geometry differs from file")
+    if "copper_layers" in layout:
+        layers = [json.loads(line.split("||",1)[1].removesuffix("|")) for line in document.splitlines()
+                  if line.startswith('{"type":"LAYER",')]
+        active = {p["layerId"] for p in layers if p.get("use") and p["layerType"] in ("TOP","BOTTOM","SIGNAL")}
+        require(active == {1,2,*range(15,13+layout["copper_layers"])}, "wrong reopened stack")
     require(not readback["lines"] and not readback["vias"], "unexpected routing")
     attrs, parts, pads, outline = {}, {}, {}, []
     for (kind, key), v in saved.items():

@@ -9,7 +9,7 @@ from pcp_requirements.order import fingerprint
 from . import catalog
 from .agent_runtime import store
 from .design import DesignTask, SYSTEM, identity, read_history, run_design
-from .lamp_review import ohms
+from .pin_review import ohms
 from .pin_review import require
 from .revision import audit, read_candidate
 

@@ -70,6 +70,7 @@ def referenced_parameters(part, model, dc, report):
 
 def assess_design(design, report):
     dc = report.get("dc", {}).get("inputs")
+    controller = report.get("controller")
     errors = report["errors"]
     basis = report["component_basis"] = {}
     report["manual_pending"] = report["pending"].copy()
@@ -82,6 +83,9 @@ def assess_design(design, report):
             errors.append(ref + " catalog pin table mismatch")
         if entry.get("pin_table") and ref in report["library_checked"]:
             method = "verified_pin_table"
+        if controller and ref in report["library_checked"] and ref in controller["sources"]:
+            source = controller["sources"][ref]
+            method = "library_rated" if source["method"] == "catalog" else "parameter_reference"
         if dc and ref in report["library_checked"]:
             model = dc["models"][ref]
             rated = passive_rating(part, model, dc, errors)
@@ -111,7 +115,8 @@ def assess_design(design, report):
         else:
             report["design_blockers"].append(item)
     report["bench"] = design.get("bench", [])
-    report["checks_passed"] = bool(dc) and not any((
+    report["checks_passed"] = bool(dc or controller) and not any((
+        controller and controller["pending"],
         errors, report["pending"], report.get("dc_pending"), report.get("unsupported"),
         report["unmapped"], report.get("clarification"), "polarity_unverified" in report,
         report["submission_issues"], report["design_blockers"],

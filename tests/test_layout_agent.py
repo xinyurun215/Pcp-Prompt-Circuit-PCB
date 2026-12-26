@@ -1,11 +1,15 @@
 import unittest
 
 from pcp_execution.layout_agent import LayoutTask
+from pcp_execution.board_profile import BoardProfile
 
 
 class Board:
     width, height = 40, 30
     port = (20, 5, 0)
+    fixed = {"J1":port}
+    profile = BoardProfile([width,height],None,fixed=fixed)
+    weights = profile.weights
     modules = {"J1": "supply", "C2": "logic"}
     frozen = {"pins": {"C2": {"1": "V"}}}
     bounds, shapes = {}, {}
@@ -27,7 +31,7 @@ class Board:
 class LayoutAgentTests(unittest.TestCase):
     def setUp(self):
         findings = dict(prior_pcb_counts={"No Connection": 4}, spacing=[dict(pin="B1")],
-                        shell_slots_mm={"1":dict(length=1.5, width=.5)}, recommended_slot_width_mm=.6)
+                        shell_slots_mm={"1":dict(length=1.5, width=.5)}, recommended_slot_width_mm=.6,slot_tolerance_mm=.05)
         self.task = LayoutTask(Board(), findings, dict(source="fixture"))
         self.events = []
         self.plans = [dict(supply=dict(x=20, y=8), logic=dict(x=x,y=12)) for x in (2,6)]
@@ -59,6 +63,18 @@ class LayoutAgentTests(unittest.TestCase):
                 self.call(name)
         with self.assertRaisesRegex(ValueError, "argument_mismatch"):
             self.call("search_layouts", plans=self.plans[:1]*2, reason="duplicate")
+
+    def test_all_failed_partitions_can_retry_without_history_or_inspection(self):
+        task = LayoutTask(Board(), {}, {})
+        failure = dict(status="HOLD",reason="no placement found for C2")
+        memory = [dict(tool="search_layouts",args={},result=dict(candidates={"0":failure}))]
+        context,tools = task.project(memory)
+        self.assertEqual(context["failed"],{"0":failure["reason"]})
+        self.assertEqual([t["function"]["name"] for t in tools],["search_layouts"])
+        result,_ = task.execute("search_layouts",dict(plans=self.plans,reason="retry"),memory)
+        memory.append(dict(tool="search_layouts",args={},result=result))
+        self.assertNotIn("search_layouts",task.registry.allowed(task,memory))
+        self.assertNotIn("inspect_pcb",task.registry.allowed(task,memory))
 
     def test_revisions_preserve_parent_and_do_not_move_port(self):
         self.search()

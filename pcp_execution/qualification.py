@@ -1,4 +1,4 @@
-"""Offline design qualification for a submitted, calibrated photoresistor switch."""
+"""Re-audit an approved candidate and verify negative controls before handoff."""
 import argparse
 import json
 import re
@@ -72,10 +72,67 @@ def check_band(requirements, dc, bound):
         require(all(coverage.get((v, lx)) == {"up", "down"} for lx in limits), "missing sweep direction")
 
 
-def qualify(folder, run, dc, out, tolerance, trim_tolerance):
+def qualify(folder, run, dc, out, *, source_dir=None):
+    """Host-selected electrical model plus a pin fault and a connectivity fault."""
+    data, source, events = read_candidate(folder, run)
+    design = json.loads(data)
+    require(dc["design"] == fingerprint(design), "stale electrical model")
+
+    def check(raw):
+        params = dict(dc, design=fingerprint(json.loads(raw)))
+        return audit(folder, raw, events, dc=params, source_dir=source_dir or run/"controller-evidence")
+
+    report = check(data)
+    out.mkdir(parents=True, exist_ok=False)
+    store(out/"review.json", report)
+    passed = False
+    if report["checks_passed"]:
+        faults = {}
+        for kind in ("pin", "open"):
+            bad = json.loads(data)
+            pin = next(p for part in bad["parts"] for p in part["pins"] if not p["net"].startswith("NC_"))
+            if kind == "pin":
+                pin["number"] += "_INVALID"
+            else:
+                pin["net"] = "OPEN_" + fingerprint(design)
+            result = check(json.dumps(bad,ensure_ascii=False).encode())
+            faults[kind] = dict(status=result["status"], errors=result["errors"])
+        restored = check(data) == report
+        passed = restored and all(v["status"] == "REJECT" and v["errors"] for v in faults.values())
+        store(out/"controls.json", dict(faults=faults, restored=restored))
+    require(read_candidate(folder,run)[0] == data, "changed_candidate")
+    libraries = {}
+    for part in design["parts"]:
+        event = events[part["library"]["evidence"]-1]["result"]
+        libraries[part["ref"]] = event.get("library", event)
+    store(out/"libraries.json", libraries)
+    (out/"design.json").write_bytes(data)
+    summary = dict(design_sha256=report["design_sha256"],plan_sha256=report["plan_sha256"],
+                   review_sha256=fingerprint(report), libraries_sha256=fingerprint(libraries),
+                   source_mode=source["mode"], model=source["model"], status=report["status"],
+                   controls_passed=passed, qualified=passed and report["checks_passed"], release=False)
+    store(out/"summary.json", summary)
+    return summary
+
+
+def qualify_sensor(folder, run, dc, out, tolerance, trim_tolerance):
     data, source, events = review_input(folder, run)
     report = audit(folder, data, events, dc=dc)
     design = json.loads(data)
+    # This entry explicitly qualifies a dark-on sensor; normal design review
+    # must not infer that application from requirement names.
+    from .polarity import dark_on
+    from .risk import assess_design
+    try:
+        polarity = report["polarity"] = dark_on(design["parts"])
+    except (ValueError, KeyError, IndexError) as exc:
+        report["polarity_unverified"] = str(exc)
+    else:
+        for case in polarity["cases"]:
+            if case["led_on"] != case["expected_on"]:
+                report["errors"].append(f"{polarity['comparator']} {case['light']} wrong polarity")
+    report["pending"] = report["manual_pending"]
+    assess_design(design, report)
     out.mkdir(parents=True, exist_ok=False)
     store(out/"review.json", report)
     result = dict(design_sha256=report["design_sha256"], plan_sha256=report["plan_sha256"],
@@ -108,9 +165,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for field in ("inputs", "run", "dc", "out"):
         parser.add_argument("--"+field, type=Path, required=True)
-    parser.add_argument("--tolerance", type=float, required=True)
-    parser.add_argument("--trim-tolerance", type=float, required=True)
+    parser.add_argument("--tolerance", type=float)
+    parser.add_argument("--trim-tolerance", type=float)
     args = parser.parse_args()
-    result = qualify(args.inputs, args.run, read_json(args.dc), args.out, args.tolerance, args.trim_tolerance)
+    if (args.tolerance is None) != (args.trim_tolerance is None):
+        parser.error("sensor calibration requires both tolerances")
+    if args.tolerance is not None:
+        result = qualify_sensor(args.inputs, args.run, read_json(args.dc), args.out, args.tolerance, args.trim_tolerance)
+    else:
+        result = qualify(args.inputs, args.run, read_json(args.dc), args.out,
+                         source_dir=args.dc.parent / "controller-evidence")
     print(json.dumps(result, ensure_ascii=False))
     raise SystemExit(0 if result["qualified"] else 1)

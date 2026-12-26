@@ -1,3 +1,5 @@
+import math
+import re
 from .vendor import TABLE
 
 
@@ -79,3 +81,16 @@ def inspect(d, r, *, cache=None, evidence=None):
         ):
             r["errors"].append(ref + " cathode and anode shorted")
     return [(p, {n: a["net"] for n, a in pins.items()}) for p, pins in parts.values()]
+
+
+def ohms(part):
+    m = re.match(r"^(\d+(?:\.\d+)?)\s*([kKM]?)(?:Ω|ohm|\s|$)", part["value"])
+    require(m, "unreadable resistance")
+    r = float(m[1]) * {"": 1, "k": 1000, "K": 1000, "M": 1e6}[m[2]]
+    require(math.isfinite(r) and r > 0, "bad resistance")
+    return r
+
+
+def one(items):
+    require(len(items) == 1, "missing or ambiguous component/parameter")
+    return items[0]

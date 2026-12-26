@@ -23,7 +23,7 @@ def read_evidence(path):
     return previous["component_evidence"]
 
 
-def review(data, order, report, *, cache=None, evidence=None, dc=None, **inputs):
+def review(data, order, report, *, cache=None, evidence=None, dc=None, evaluator=None, **inputs):
     verified = plan(order=order, **inputs)
     require(verified["executable"] and verified == report, "unapproved or changed plan")
     require(evidence is None or cache is not None, "component evidence requires cache")
@@ -70,15 +70,10 @@ def review(data, order, report, *, cache=None, evidence=None, dc=None, **inputs)
                     for row in r["dc"]["rows"]
                     for issue in row["issues"]
                 )
+        elif evaluator is not None and not r["errors"]:
+            r["metrics"] = evaluator(d, parts, verified, r)
         elif not r["errors"]:
-            modules = {m["id"] for m in verified["modules"]}
-            if modules == {"threshold_spec", "boundary_check"}:
-                from .lamp import specification
-                from .lamp_review import analyze
-
-                analyze(d, parts, specification(verified), r)
-            else:
-                r["unsupported"] = "no electrical evaluator for this plan"
+            r["unsupported"] = "no electrical evaluator for this plan"
     except (
         ImportError,
         ValueError,

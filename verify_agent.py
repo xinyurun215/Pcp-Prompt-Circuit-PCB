@@ -4,6 +4,7 @@ from io import StringIO
 import sys
 import unittest
 import tempfile
+from pcp_execution.lamp_review import evaluate
 
 sys.path.insert(0, str(Path("tests").resolve()))
 from test_agent import (
@@ -42,7 +43,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ("direct", PinTask(fixture_project(), "U2", direct=True), steps()[1:]),
         (
             "circuit",
-            CircuitTask(fixture_project(REV)),
+            CircuitTask(fixture_project(REV), evaluator=evaluate),
             [
                 response("calculate_circuit", dict(target="current_design")),
                 response("record_review", dict(status="REJECT")),

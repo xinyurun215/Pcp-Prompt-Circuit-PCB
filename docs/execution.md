@@ -59,6 +59,70 @@ python -B -m unittest discover -s tests -p test_pcb_probe.py -v
 
 本机证据在 `evidence/p2/cli-20261221/`。写前输入在 `write1/expected.json`，三次会话分别见 `write1/`、`reopen1/`、`source1/` 下的 `trace.jsonl` 和开关记录。工程快照为 `PCP-P2-IO-20261221/`，保留整个目录。对照结果见 `comparison.json`，从仓库根目录执行 `python -B -m evidence.p2.cli-20261221.verify` 可离线重放 9 个改错副本和恢复验证。一次性写入脚本仅作本机操作记录，未注册为模型工具。
 
+## P5 双层布局候选
+
+通用入口 `layout_agent.load_task` 读取已复核的原理图、冻结网表、约束来源及规则文件的 `board` 字段。无历史布局时只传 `library_path`（命令行参数 `--library`），不提供旧板检查工具。全部分区失败时可依照返回原因重试。板级参数见 [MCU 示例](../examples/mcu_board.json)。自定义测量名不得覆盖板宽、间距等固有指标。密集区域的丝印先按邻近位置试排，无空间时再沿其他外框边缘寻找空位，实际字形和可读性仍需在工程内确认。
+
+本机 [对照图](../evidence/p5/cross-board-20261226/comparison.png) 的 A 版采用原有五组回路，B 版另加晶体另一端、两只负载电容和稳压器输入输出。两次由模型独立提分区，评分范围不同，应比较同一组焊盘直距和几何估值。两版均固定 J1、J2、J3，板框 40 × 30 mm，最小异网贴片焊盘间距约 0.200 mm。0.15 mm 来自前次离线试算。两版尚无实际线宽、线距或焊盘到走线间距测量值。
+
+从仓库根目录可离线复查。第二次调用使用了 `deepseek-2` 中的原始记录以及 `deepseek-2-submit` 中的续跑提交。以下命令只重算本机证据和对照图。
+
+```powershell
+$e = 'evidence/p5/cross-board-20261226'
+python -B -X utf8 "$e/verify_live.py" deepseek-1
+python -B -X utf8 "$e/verify_live.py" deepseek-2-submit
+python -B -X utf8 "$e/compare.py"
+python -B -m unittest tests.test_board_chain tests.test_lamp_layout tests.test_layout_agent tests.test_lamp_routing tests.test_lamp_optimization tests.test_agent
+```
+
+写入须单独审批。布局审批核对工程、目标 `pcb`、候选编号、布局文件和网表的字节指纹。布线审批新增 `route_sha256`，取 `fingerprint(route)`。优化审批新增 `board_sha256`，取 `BoardProfile.digest`，移动器件还须明确 `move_ref`。回读按板级尺寸和内缩量核对底层铺铜外框，并按实际镀孔边缘检查过孔连通。下文夜灯记录及旧命令对应当时的代码与输入，原审批不能直接用于新入口。
+
+## P5 四层控制板候选审核
+
+在控制器参数的 `conditions` 中明确选择 `usb_clock="hsi48_crs"`，适用于由内部 48 MHz 时钟驱动、USB 帧同步、没有外部晶体、带双通道直通保护的全速设备。未选择时保留外部晶体流程。主控证据增加 `hsi48_Hz`、`usb_fs_Mbps`、`usb_min_V`、`usb_max_V`，保护器件 `usb_esd` 提供 `max_input_V` 与 `max_pF`。主控、USB-C 座和保护器件分别用 `dp`、`dm` 标明正负数据脚，按各自手册的物理脚号分配。审核检查每个方向的同极触点同网，允许保护通道两端分别命名，禁止断路和跨极性连接。按实际排针约定核对串口的供电和未接脚。
+
+该检查仅验证接线和声明工况，固件、枚举和差分阻抗状态单独记录。四层板不可套用双层铜层检查。见[四层本机报告](../evidence/p5/design-4l-20261226/review.md)。复验控制器用 `python -B -m unittest discover -s tests -p test_controller.py`。
+
+### 四层原理图独立验收
+
+当整板 HOLD 仅剩后续集成和固件事项时，宿主可在用户明确批准原理图后调用 `schematic_io.schematic_only_plan`。本次将[审核报告](../evidence/p5/design-4l-20261226/review-fe1e032e/audit.json)中两条待办的完整指纹分别对应到 `pcb_stackup_layout`、`usb_device_fw` 和 `uart_fw`。宿主负责逐条判断待办归属，程序复核设计、审核、正式计划、器件证据、授权范围及待办清单。电路错误、缺证、待办变化和硬件模块归类都会阻止绘制。
+
+`schematic_review.review_schematic_only` 重新生成并比对批准的绘图计划，检查重开后的原生网表和未接标记。结果写入 [R1 限定范围回读](../evidence/p5/schematic-4l-20261226-r1/reopen/schematic-only.json)。常规 `drawing_plan` 与 `freeze_export` 仍要求设计通过，独立回读不能代替 PCB 授权。首版仅用于记录网格警告，请使用 [R1 可编辑工程](../evidence/p5/schematic-4l-20261226-r1/PCP-MCU-4L-8f2a4a96e1a7-R1.zip)。
+
+### 四层独立副本与共用布线流程
+
+用户单独批准 [四层候选](../evidence/p5/pcb-4l-20261226/layout.json) 写入测试副本。布局、走线和铜连通共用 `Board.search`、`RoutingTask`、`routing_call`、`native` 和 `cam`。从[板级配置](../examples/mcu_usb_board.json)读取铜层数、固定件、引脚邻近顺序、禁放区、USB 通道和线宽。双层配置仍可选底层铺铜，多层配置目前只支持外层走线、通孔和所有内层同网参考平面。USB 逃线适用本例的封装、朝向与脚距。六层只验证了离线任务，未验证六层原生板。
+
+层数与物理参数分别核对。编辑器修改铜层数后先重开，再由 `placement_io.physical_stack` 在新副本中写入展开后的物理叠层记录，绑定源文件指纹并经 `check_stack` 核对。光绘核验读取所有内层和通孔，逐层检查地铜是否割裂，按相邻参考面计算走线投影。见[工程报告](../evidence/p5/pcb-4l-20261226/report.md)。本机只读复核可在主仓运行以下命令。
+
+```powershell
+$env:PYTHONPATH = (Get-Location).Path + ";" + (Resolve-Path evidence/p5/schematic-4l-20261226-r1).Path
+python -B -X utf8 evidence/p5/pcb-4l-20261226/audit.py
+```
+
+## P5 双层与四层电气对照
+
+两板共用 `pcp_execution.integrity.assess`。双层保留外部晶体负载和底层回流筛查。四层从原生文件和重开记录读取两侧介质，走线分别投影至相邻地平面，过孔电阻按完整铜层和介质厚度计算。区分保护器件两侧的 USB 网络。仅对保护器件至主控间扣除焊盘的平行直线段按[差分微带近似式](https://www.ti.com/lit/ug/snla187/snla187.pdf#page=39)估算阻抗。
+
+本机复核命令为 `python -B -X utf8 evidence/p5/integrity-4l-20261226/screen.py`。程序复算双层对照、重放四层独立副本核对并比较[存档结果](../evidence/p5/integrity-4l-20261226/verified.json)。四层复核使用原授权的几何记录和审核参数，未修改常规设计审批条件。详见[逐网对照与实测清单](../evidence/p5/integrity-4l-20261226/report.md)。
+
+## P5 双层板电气筛查
+
+`pcp_execution.integrity` 是只读命令，适用于当前单路稳压、外部晶体、底层参考地的双层控制器流程。按已核对的引脚角色识别电源、地和信号，不依赖 B 版网名。输入须有已通过的布线回读、可回放的 PCP 布线策略、控制器参数及原始器件证据。命令重新核对网表、审批、原生文件、光绘和器件来源，输入不一致时停止。仅输出新的本地报告，无模型或工程写入权限。
+
+```powershell
+$m = 'evidence/p5/schematic-2l-20261222'
+$b = 'evidence/p5/b-20261226'
+$c = 'evidence/p5/cross-board-20261226'
+$p = 'orders/p5-mcu-2l/v-31282389e4d35c3de993/plan-37ff245875ff428d8de4a4169f7f02c0/run-usb-input-20261222-01'
+python -B -X utf8 -m pcp_execution.integrity --qualified "$m/qualified" --schematic "$m/reopen" --rules "$c/comparison.json" --sources "$c" --placement "$b/placement" --routing "$b/route5" --parameters "$p/parameters.json" --plating-um 20 --out "evidence/p5/board-screen.json"
+python -B -m unittest discover -s tests -p test_board_integrity.py
+```
+
+- SI（信号完整性）按实际铜层分开统计顶层无地铜投影区段和底层线长。另列异层交叉坐标、过孔到最近接地孔的直距。仅对顶层线宽给出完整参考地、无阻焊和邻线的 [Hammerstad–Jensen 微带线参考阻抗](https://qucs.sourceforge.net/tech/node75.html)，不据此判定整条网络的实测阻抗。晶体按设计负载容差和两个外接电容的容差反推允许的等效杂散范围。
+- PI（电源完整性）按设计铜厚、线宽及长度计算走线电阻，过孔按薄壁圆筒计算。孔壁铜厚为显式假设。采用[铜电阻率及温度系数](https://nvlpubs.nist.gov/nistpubs/Legacy/circ/nbscircular31e4.pdf)，铜温按环境加 10 ℃ 试算。按[外层导线经验式](https://www.ti.com/lit/ug/tiducs7/tiducs7.pdf#page=9)估算温升 10 ℃ 时的载流量。各网全部支路及过孔按满载串加，仅用来筛查压降预算，未求解地平面扩散电阻、分流、接触电阻和动态响应。稳压器散热片所连顶层铜面积仅作热阻复核依据。
+- `violations` 为声明工况下的限值冲突，`warnings` 为几何和预算提示，`pending` 为需仿真、板厂或实物补证的项目。电气筛查只返回 REJECT（退回）或 HOLD（待核），不改变既有几何验收。见本机 [B 版报告](../evidence/p5/integrity-20261226/report.md)。
+
 ## 夜灯原理图与自主布局
 
 本次验证使用嘉立创专业版 `4.1.128.eafc08c8`。原理图和 PCB 分别经用户批准。主仓负责原理图独立比对、布局搜索、写入请求构造和布局回读核对。真实工程的会话操作与单次审批记录保存在本机证据中，不向模型注册写入接口。
@@ -313,6 +377,38 @@ $evidence = "evidence/p0/catalog-20261219"
 $inputs = "orders/lamp-24-25-20261218/plan-85133995b279433d9247fcd236a0eb34"
 python -B -m pcp_execution.qualification --inputs $inputs --run "$evidence/run3/candidate" --dc "$evidence/qualification-parameters.json" --tolerance 0.01 --trim-tolerance 0.10 --out "$evidence/recheck-$([guid]::NewGuid().ToString('N'))"
 ```
+
+## 微控制器最小系统审核
+
+桌面「审核候选」和下列命令均可读取设计运行目录的 `parameters.json`。原有 `pcp.dc.v1` 仍走直流求解器。`pcp.controller.v1` 适用于单路电源输入、固定输出线性稳压器、外部无源晶体、低有效复位、启动下拉、UART（异步串口）和 SWD（串行调试）的单主控系统。输入可为双线电源或仅受电的 USB-C。暂不覆盖 USB 数据、开关稳压器或多电源时序。
+
+```powershell
+python -B -m pcp_execution.controller --inputs <正式计划目录> --run <设计运行目录> --out <新的取证目录>
+python -B -m pcp_execution.revision --inputs <正式计划目录> --run <设计运行目录> --dc <参数文件> --out <新的审核目录>
+```
+
+第一条显式联网，按不同供应商编号分别取证。只有编号、厂家、料号和封装都匹配才保存目录快照。第二条默认只读审核。省略 `--dc` 时从运行目录读参数。桌面版把参数和同级 `controller-evidence` 目录放在 `design.json` 旁。参数必须由审核方独立提供，禁止将候选自身的网络或模型宣称的计算结果当作通过依据。
+
+### 怎么接入另一块板
+
+从取证生成的 `sources.json` 保留设计指纹、正式计划指纹和来源字典，增加以下内容并另存为 `parameters.json`。可运行的合成例子见 [fixture](../tests/test_controller.py)，本机样例见[双层审核参数](../orders/p5-mcu-2l/v-31282389e4d35c3de993/plan-37ff245875ff428d8de4a4169f7f02c0/run-6f06e17fb86f42f6b2a1b2efd19e8b33/parameters.json)。
+
+- `models` 按位号列出 `code`（供应商编号）、`kind`（器件类型）及 `pins`（物理脚号到功能的完整映射）。按手册和接口约定分配 [ROLES](../pcp_execution/controller.py) 中的功能，未使用的脚写 `nc`。例如接口可以是 `{"code":"C123","kind":"uart","pins":{"1":"rx","2":"tx","3":"gnd"}}`。审核按端点分组核对实际网络，普通电阻、无极性电容、两脚晶体允许翻转。极性电容另核对正极。
+- `sources` 按编号提供独立来源。目录快照按字节指纹复验并重新提取阻容额定值、晶体标称值或排针脚数。主控、稳压器、电源入口、有极性器件等需要宿主核对的资料，在来源中填 `reference`，指向同级证据目录中的 `<SHA-256>.json`。文件含完整 `component` 身份、`kind`、`pins`、`url`、`section` 和 `attributes`，数值字段及单位见 `FIELDS`。稳压器另填 `output_type`，电容另填 `technology`（ceramic 或 tantalum），钽电容填正极脚号 `positive`。如附原始手册，`document` 填同目录 `<SHA-256>.pdf` 的指纹。程序验证文件、引用和身份，手册内容由审核方摘录，尚不自动识别任意图纸。
+- `conditions` 填输入范围、负载、热阻、环境温度、晶体杂散与允许负载偏差、时钟比、串口目标及允许误差、复位时间常数上限、各旁路电容标称值清单和假设。时钟按单级有效比值及 16 倍过采样整数分频筛查。USB 输入按直接挂在输入端的电容正公差合计筛查，超过 10 µF 留待核算有效电容和浪涌。[德州仪器的 USB-C 说明](https://www.ti.com/document-viewer/lit/html/SSZTB15/important_notice)介绍了兼容传统电源时的风险。此处未仿真瞬态。
+- `integration_ids` 仅列出已经分配给整板集成、留待工程阶段验证的需求编号。只有正式计划中完全由集成模块承担的条目会单列，其他未覆盖需求继续阻塞。
+
+明确接错或超限返回 REJECT（退回）。资料不全、输入不支持或存在未解决风险时保留 HOLD（待核）。DESIGN_PASS（设计级通过）仅覆盖声明工况及可支持的功能，实测项和工程项单列，始终 `release=false`。授权接线修订后，模型能收到实际失败项及计算结果，沿用原物料，修订另存复核。默认不调用模型。
+
+### USB-C 输入电容局部换料
+
+仅在获准调用模型生成新候选时运行。适用于唯一待核项为输入电容上限、只有一颗直连陶瓷输入电容的受电板。原运行目录须有审核参数和证据。使用原模型和原器件记录，候选限定在现有物料中已核实耐压、容差和封装的陶瓷电容。没有可用选项时停止。不会更改原稿、原工况或其他器件。
+
+```powershell
+python -B -m pcp_execution.input_revision --inputs <正式计划目录> --run <父稿运行目录> --out <同一计划下的新运行目录>
+```
+
+原始响应、提交结果、父稿绑定、独立复审各自留档。根据 [USB Type-C 2.0 第 142 页](https://www.usb.org/sites/default/files/USB%20Type-C%20Spec%20R2.0%20-%20August%202019_0.pdf#page=142)，未进入受电连接状态时，以 10 µF 筛查端口直连电容。审核输出直连电容余量、按最高输入电压估计的直连电容充电电荷和稳压后电容总标称值。不能将这些量当作插入电流波形或合规结论。复核实际源、线缆、稳压启动和负载后，另按适用的 [USB-IF 测试说明](https://compliance.usb.org/index.asp?UpdateFile=Electrical)验证。物料生命周期和偏压下实际容量也须单独核查。
 
 ## 嘉立创器件库只读查询（P0-1）
 
