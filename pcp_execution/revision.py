@@ -1,6 +1,7 @@
-"""Independent candidate audit and optional same-model, fixed-BOM wiring revisions."""
+"""Independent candidate audit and optional same-model revisions."""
 import argparse
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -15,7 +16,8 @@ from .pin_review import require
 from .registry import Registry, Tool, Validator, obj
 from .review import review
 from .risk import assess_design
-from . import catalog, controller
+from . import catalog, controller, controller_revision
+from .eda_cli import configured_profile, local_editor
 
 
 def read_candidate(folder, run):
@@ -192,7 +194,7 @@ class RepairTask(DesignTask):
 
 
 def revise(folder, run, out, *, repairs=0, cache=None, dc=None, send=None, progress=None, stop=None,
-           source_dir=None):
+           source_dir=None, stress=None, profiles=None, cli=None):
     require(type(repairs) is int and repairs >= 0, "invalid_budget")
     folder, run, out = map(Path, (folder, run, out))
     data, source, events = read_candidate(folder, run)
@@ -201,9 +203,21 @@ def revise(folder, run, out, *, repairs=0, cache=None, dc=None, send=None, progr
     design = read_json(run / "design.json")
     if dc is not None:
         require(dc["design"] == fingerprint(design), "DC design binding mismatch")
+    automatic = dc is not None and dc.get("schema") == controller.SCHEMA
+    require((stress is None and profiles is None) or automatic, "controller parameters required")
+    specs = [dc]
+    if stress is not None:
+        require(stress["schema"] == dc["schema"] and stress["models"] == dc["models"]
+                and stress["design"] == dc["design"] and stress["plan_sha256"] == dc["plan_sha256"],
+                "stress binding mismatch")
+        specs.append(stress)
+    source_dir = Path(source_dir or run / "controller-evidence")
+    profiles = Path(profiles) if profiles is not None else None
+    available = controller_revision.references(profiles)
     out.mkdir(parents=True, exist_ok=False)
     seen = set()
     history = []
+    previous_count = None
     calls = 0
     question = None
     reselection = None
@@ -211,29 +225,78 @@ def revise(folder, run, out, *, repairs=0, cache=None, dc=None, send=None, progr
         if progress:
             progress(f"独立审核 · 第 {index + 1} 版")
         require((run / "design.json").read_bytes() == original, "changed_candidate")
-        params = dict(dc, design=fingerprint(design)) if dc is not None else None
-        report = audit(folder, data, events, cache=cache, dc=params,
-                       source_dir=source_dir or run / "controller-evidence")
-        require(report["plan_sha256"] == read_json(run / "binding.json")["plan_sha256"], "changed_plan")
-        report["parent_sha256"] = history[-1]["design_sha256"] if history else None
-        store(out / f"review-{index:02d}.json", report)
-        history.append(dict(design_sha256=report["design_sha256"], status=report["status"],
-                            review_sha256=fingerprint(report), parent_sha256=report["parent_sha256"]))
-        signature = fingerprint(wiring(design))
+        reports = []
+        for spec, prefix in zip(specs, ("review", "stress-review")):
+            params = dict(spec, design=fingerprint(design)) if spec is not None else None
+            report = audit(folder, data, events, cache=cache, dc=params, source_dir=source_dir)
+            require(report["plan_sha256"] == read_json(run / "binding.json")["plan_sha256"], "changed_plan")
+            report["parent_sha256"] = history[-1]["design_sha256"] if history else None
+            store(out / f"{prefix}-{index:02d}.json", report)
+            reports.append(report)
+        report = reports[0]
+        entry = dict(design_sha256=report["design_sha256"], status=report["status"],
+                     review_sha256=fingerprint(report), parent_sha256=report["parent_sha256"])
+        if stress is not None:
+            entry.update(stress_status=reports[1]["status"], stress_review_sha256=fingerprint(reports[1]))
+        history.append(entry)
+        signature = fingerprint([wiring(design), inventory(design)])
         if signature in seen:
             reason = "no_progress"
             break
         seen.add(signature)
-        if report["clarification"] or report["unmapped"]:
+        if any(r["clarification"] or r["unmapped"] for r in reports):
             reason = "needs_clarification"
             break
-        if not report["errors"]:
-            reason = "checks_passed" if report["checks_passed"] else "pending_evidence"
+        if automatic:
+            refs, issues = controller_revision.targets(reports, specs[0]["models"])
+            if any(r.get("unsupported") for r in reports):
+                reason = "pending_evidence"
+                break
+            if previous_count is not None and issues and len(issues) >= previous_count:
+                reason = "no_progress"
+                break
+            previous_count = len(issues)
+        else:
+            issues = report["errors"]
+        if not issues:
+            reason = "checks_passed" if all(r["checks_passed"] for r in reports) else "pending_evidence"
             break
-        if index == repairs:
+        if calls >= repairs:
             reason = "budget_exhausted" if repairs else "review_only"
             break
         dest = out / f"revision-{index + 1:02d}"
+        if automatic:
+            editor = (local_editor(configured_profile()) if send is None and cli is None
+                      and configured_profile() else nullcontext(cli))
+            with editor as client:
+                task = controller_revision.ControllerRepair(
+                    folder, source["model"], design, reports, specs, refs, available, client,
+                    len(events) + repairs - calls)
+                require(task.binding["plan_sha256"] == report["plan_sha256"], "changed_plan")
+                attempt = run_design(task, dest, send=send, stop=stop, initial=events, progress=progress)
+            calls += attempt["calls"]
+            store(dest / "parent.json", dict(entry, editable=refs, issues=issues,
+                                             changes=getattr(task, "delta", None)))
+            if attempt["status"] != "candidate_submitted":
+                reason = attempt["stop_reason"]
+                if reason in ("needs_clarification", "HOLD"):
+                    last = dest / f"{attempt['reused']+attempt['calls']:02d}" / "evidence.json"
+                    answer = read_json(last)["args"]
+                    if reason == "HOLD":
+                        reason = "pending_evidence"
+                        entry["blocked"] = answer["reason"]
+                    else:
+                        question = answer["question"]
+                break
+            data, _, events = read_candidate(folder, dest)
+            design = json.loads(data)
+            require(all(s["design"] == fingerprint(design) for s in task.specs), "changed_candidate")
+            specs = task.specs
+            for spec, name in zip(specs, ("parameters.json", "stress.json")):
+                store(dest / name, spec)
+            controller_revision.save_evidence(dest/"controller-evidence", source_dir, profiles, specs)
+            source_dir = dest/"controller-evidence"
+            continue
         task = RepairTask(folder, source["model"], design, report, events)
         require(task.binding["plan_sha256"] == report["plan_sha256"], "changed_plan")
         if progress:
@@ -260,18 +323,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("inputs", "run", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--repairs", type=int, default=0, help="最多修订次数，默认只审核")
+    parser.add_argument("--repairs", type=int, default=0, help="最多新增模型请求次数，默认只审核")
     parser.add_argument("--dc", type=Path)
+    parser.add_argument("--stress", type=Path, help="同一控制器的第二组工况")
+    parser.add_argument("--profiles", type=Path, help="宿主核实的备选件手册转录目录")
     parser.add_argument("--cache", type=Path)
     args = parser.parse_args()
     try:
         params = args.dc or args.run / "parameters.json"
         result = revise(args.inputs, args.run, args.out, repairs=args.repairs, cache=args.cache,
                         dc=read_json(params) if args.dc or params.is_file() else None, progress=print,
-                        source_dir=params.parent / "controller-evidence")
+                        source_dir=params.parent / "controller-evidence", profiles=args.profiles,
+                        stress=read_json(args.stress) if args.stress else None)
     except (ValueError, OSError, TypeError, LookupError) as exc:
         parser.error(str(exc))
-    print(result["stop_reason"], result["reviews"][-1]["status"], "release=False")
+    print(result["stop_reason"], result["reviews"][-1]["status"],
+          result["reviews"][-1].get("stress_status", ""), "release=False")
     if result["reselection"]:
         print("模型提出选型建议，复验条件未经独立验证，未换件。")
         print(json.dumps(result["reselection"], ensure_ascii=False))

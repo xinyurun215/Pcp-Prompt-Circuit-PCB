@@ -465,6 +465,7 @@ class Window:
                   padx=20,pady=8).pack(side="right",padx=12,pady=10)
 
     def audit_candidate(self):
+        from pcp_execution import controller
         from pcp_execution.revision import revise
         from pcp_execution.design import load_plan
         from pcp_planning.__main__ import read_json
@@ -476,21 +477,33 @@ class Window:
             return
         run = Path(path).parent
         inputs, plan, _ = load_plan(folder)
-        if (run.parent != folder or Path(path).name != "design.json" or
+        if (not run.resolve().is_relative_to(folder.resolve()) or Path(path).name != "design.json" or
                 plan != approved or inputs["order"] != self.current_order()):
-            self.status.config(text="请选当前已批准规划下的首稿 design.json。")
+            self.status.config(text="请选当前已批准规划下的候选 design.json。")
             return
         out = folder/("audit-"+uuid4().hex)
         stop = Event()
         parameters = run/"parameters.json"
         def work(progress):
             dc = read_json(parameters) if parameters.is_file() else None
-            return revise(folder,run,out,repairs=repairs,progress=progress,stop=stop,dc=dc)
+            extra = {}
+            if dc and dc.get("schema") == controller.SCHEMA:
+                if (run/"stress.json").is_file():
+                    extra["stress"] = read_json(run/"stress.json")
+                if repairs and (run/"references").is_dir():
+                    extra["profiles"] = run/"references"
+            return revise(folder,run,out,repairs=repairs,progress=progress,stop=stop,dc=dc,**extra)
         def done(result):
             report = read_json(out / f"review-{len(result['reviews']) - 1:02d}.json")
             lines = [*audit_text(report), run.name,
                      f"修订请求 {result['calls']} 次，已审核 {len(result['reviews'])} 版",
                      *report["errors"]]
+            if "stress_status" in result["reviews"][-1]:
+                stress = read_json(out / f"stress-review-{len(result['reviews']) - 1:02d}.json")
+                lines[0] = "标称工况 " + lines[0]
+                lines.extend(["压力工况", *audit_text(stress), *stress["errors"]])
+                if stress.get("unsupported"):
+                    lines.append(stress["unsupported"])
             if report["submission_issues"]:
                 lines.append("待审材料缺项或引用错误 · " + "、".join(report["submission_issues"]))
             for blocker in report["design_blockers"]:
@@ -511,11 +524,14 @@ class Window:
             self.pages[0] = "\n".join([*lines, result["stop_reason"], str(out)])
             self.tabs[0].config(text="审核结果")
             self.switch(0)
-            self.result_title.config(text="独立审核  /  " + lines[0].split(" · ")[0])
+            title = lines[0].split(" · ")[0]
+            if "stress_status" in result["reviews"][-1]:
+                title += " / 压力工况 " + audit_text(stress)[0].split(" · ")[0]
+            self.result_title.config(text="独立审核  /  " + title)
             self.status.config(text="审核已另存，原稿未修改。")
         model = read_json(run/"binding.json")["model"]
         choice = messagebox.askyesnocancel("审核方式",
-            f"发现错误时，允许 {model} 修订接线并复审，或报告选型阻塞吗？\n"
+            f"允许 {model} 依据审核结果修订并复审吗？控制器可只读查库、换料及增减无源件。\n"
             "是 · 最多额外请求 2 次，修订另存\n否 · 仅本地审核，不调用模型")
         if choice is not None:
             repairs = 2 if choice else 0
