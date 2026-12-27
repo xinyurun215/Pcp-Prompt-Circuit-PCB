@@ -66,6 +66,11 @@ def collect(parts, folder, fetch=catalog.fetch):
     return sources
 
 
+def passive_value(part):
+    """Only remove a separated package label matching this exact component."""
+    return part["value"].strip().removesuffix(" "+part.get("package","")).rstrip()
+
+
 def magnitude(text, unit):
     if unit == "ohm":
         text = re.sub(r"(?:Ω|[Oo]hms?|R)$", "", text)
@@ -86,7 +91,7 @@ def supplier(kind, facts):
     if kind == "crystal":
         return dict(frequency_Hz=magnitude(facts["Frequency"], "Hz"),
                     load_pF=magnitude(facts["Load Capacitance"], "F") * 1e12)
-    if kind in ("uart", "debug"):
+    if kind in ("uart", "debug", "supply"):
         return dict(contacts=int(facts["Number of Pins"].removesuffix("P")))
     raise ValueError("pin and limit reference required")
 
@@ -119,6 +124,13 @@ def evidence(part, model, source, folder):
         attrs = supplier(kind, catalog.parse(data, component))
         origin = dict(url=url, sha256=source["catalog_sha256"], method="catalog")
     fields = FIELDS.get(kind, "").split()
+    if kind == "ldo":
+        if "ic_only_W" in attrs:
+            fields.append("ic_only_W")
+            require(finite(attrs["rating_C"]), "invalid package rating temperature")
+            if attrs.get("max_C") is None:
+                fields.remove("max_C")
+        fields.extend(k for k in ("min_input_F","dropout_at_A") if k in attrs)
     if kind == "mcu" and "dp" in model["pins"].values():
         fields.extend(("hsi48_Hz","usb_fs_Mbps","usb_min_V","usb_max_V"))
     for field in fields:
@@ -131,7 +143,7 @@ def evidence(part, model, source, folder):
             require(attrs["positive"] in model["pins"], "polarity missing")
     if kind == "ldo":
         require(attrs["output_type"] in ("ceramic","tantalum"), "output type missing")
-    if kind in ("debug","uart") and "contacts" in attrs:
+    if kind in ("debug","uart","supply") and "contacts" in attrs:
         require(attrs["contacts"] == len(model["pins"]), "connector pin count")
     return attrs, dict(origin, component=component, attributes=attrs)
 
@@ -155,6 +167,13 @@ def topology(parts, models, facts, errors, *, usb_fs=False):
         active = set(expected.values()) - {"nc"}
         if kind in required:
             wanted = set(required[kind].split())
+            if kind == "debug" and len(expected) == 4:
+                wanted.remove("reset")
+            if kind == "crystal":
+                require(len(expected) in (2,4), ref+" unsupported crystal pin count")
+                if len(expected) == 4:
+                    require(list(expected.values()).count("gnd") == 2, ref+" expected two case grounds")
+                    wanted.add("gnd")
             if kind=="uart" and usb_fs and "supply" in active:
                 wanted.add("supply")
             require(active == wanted, ref + " missing or extra role")
@@ -174,10 +193,16 @@ def topology(parts, models, facts, errors, *, usb_fs=False):
             require(kind in ("resistor","capacitor") and len(expected) == len(active) == 2,
                     ref + " unsupported passive")
         groups[kind].append(ref)
-        if kind in ("resistor", "crystal", "capacitor"):
+        if kind == "crystal":
+            # Only the resonator terminals can be interchanged. Case pins must
+            # join the common ground individually, never the oscillator nets.
+            pairs[ref] = {n:actual[n] for n,r in expected.items() if r in ("xin","xout")}
+        if kind in ("resistor", "capacitor"):
             pairs[ref] = actual
             continue
         for num, role in sorted(expected.items()):
+            if kind == "crystal" and role in ("xin","xout"):
+                continue
             net = actual[num]
             if (role == "nc") != net.startswith("NC_"):
                 errors.append(f"{ref}.{num} expected {role}, got {net}")
@@ -203,13 +228,106 @@ def topology(parts, models, facts, errors, *, usb_fs=False):
             errors.append(f"short {net}: {sorted(signals)}")
     # Reversing an unpolarized two-terminal part does not change its function.
     for ref, actual in pairs.items():
-        wanted = set(models[ref]["pins"].values())
+        wanted = {models[ref]["pins"][n] for n in actual}
         if len(set(actual.values())) != 2 or any(roles[r].isdisjoint(actual.values()) for r in wanted):
             errors.append(f"{ref} expected {sorted(wanted)}, got {actual}")
         positive = facts.get(ref, {}).get("positive")
         if positive and roles["gnd"] == {actual[positive]} and nets[actual[positive]] == {"gnd"}:
             errors.append(ref + " reversed capacitor")
     return groups
+
+
+def finite(value):
+    return type(value) in (int,float) and math.isfinite(value)
+
+
+def esr_range(values):
+    low,high = values
+    require(finite(low) and finite(high) and 0 <= low <= high, "invalid ESR range")
+    return low,high
+
+
+def local_capacitors(models, groups, facts, result):
+    """Bind each local capacitor to just one physical pin, even on a shared rail."""
+    cpu, = groups["mcu"]
+    reg, = groups["ldo"]
+    by_pin = defaultdict(list)
+    for ref in sorted(groups["capacitor"]):
+        if "local_to" not in models[ref]:
+            continue
+        target = models[ref]["local_to"]
+        owner,_,number = target.partition(".")
+        role = models.get(owner,{}).get("pins",{}).get(number)
+        require((owner == cpu and role == "supply" or owner == reg and role in ("vin","supply"))
+                and set(models[ref]["pins"].values()) == {role,"gnd"}, "invalid local capacitor "+ref)
+        by_pin[target].append(ref)
+
+    required = facts.get(cpu,{}).get("pin_bypass_F",{})
+    for number,values in required.items():
+        require(models[cpu]["pins"].get(number) == "supply" and isinstance(values,list) and values
+                and all(finite(v) and v > 0 for v in values), "invalid bypass pin or value")
+        target = cpu+"."+number
+        available = list(by_pin[target])
+        if any(ref not in facts for ref in available):
+            result["pending"][target] = "missing local bypass evidence"
+            continue
+        matched, missing = [], []
+        for value in values:
+            match = next((r for r in available if facts[r]["technology"] == "ceramic"
+                          and math.isclose(facts[r]["F"],value)),None)
+            if match is None:
+                missing.append(value)
+                result["errors"].append(f"{target} missing local bypass {value:g} F")
+            else:
+                matched.append(match)
+                available.remove(match)
+        result.setdefault("pin_bypass",{})[target] = dict(required_F=values,assigned=by_pin[target],
+                                                         matched=matched,missing_F=missing)
+
+    ldo = facts.get(reg,{})
+    if "min_input_F" not in ldo:
+        return
+    c = result["conditions"]
+    unresolved = []
+    for role,limit,voltage in [("vin",ldo["min_input_F"],c["max_V"]),
+                               ("supply",ldo["min_output_F"],ldo["output_V"])]:
+        assigned = [r for n,k in models[reg]["pins"].items() if k == role for r in by_pin[reg+"."+n]]
+        if any(ref not in facts for ref in assigned):
+            unresolved.append("missing "+role+" filter evidence")
+            continue
+        eligible = [r for r in assigned if facts[r]["technology"] == ldo["output_type"]]
+        row = result.setdefault("stability",{})[role] = dict(assigned=assigned,required_F=limit)
+        if not eligible:
+            result["errors"].append("ldo "+role+" local capacitor")
+            continue
+        # Screen one designated filter. Summing distant or parallel parts would
+        # not establish the regulator's local capacitance or ESR.
+        primary = max(eligible,key=lambda r:facts[r]["F"])
+        cap = facts[primary]
+        floor = cap["F"]*(1-cap["tolerance"])
+        row.update(primary=primary,nominal_F=cap["F"],tolerance_floor_F=floor)
+        if floor < limit and not math.isclose(floor,limit):
+            result["errors"].append("ldo "+role+" tolerance floor")
+        op = cap.get("operating")
+        if not op or not all(finite(op.get(k)) for k in ("max_V","min_C","max_C","min_F")) or not (
+                op["max_V"] >= voltage and op["min_C"] <= c["ambient_C"] <= op["max_C"]):
+            unresolved.append(primary+" missing effective capacitance at operating conditions")
+            continue
+        require(0 <= op["min_F"] <= cap["F"], "invalid effective capacitance")
+        row["effective_min_F"] = op["min_F"]
+        if op["min_F"] < limit:
+            result["errors"].append("ldo "+role+" effective capacitance")
+        if role == "supply":
+            if len(assigned)!=1 or "esr_ohm" not in op or "esr_ohm" not in ldo:
+                unresolved.append("output ESR or parallel network unverified")
+            else:
+                low,high = esr_range(ldo["esr_ohm"])
+                a,b = esr_range(op["esr_ohm"])
+                row["esr_ohm"] = [a,b]
+                if a < low or b > high:
+                    result["errors"].append("ldo output ESR")
+    if unresolved:
+        result["pending"]["stability"] = unresolved
 
 
 def evaluate(design, spec, folder):
@@ -222,6 +340,8 @@ def evaluate(design, spec, folder):
     clock_fields = () if usb_fs else ("stray_pF","load_error_pF","clock_ratio")
     for key in ("min_V","max_V","load_A","ambient_C","theta_C_W",*clock_fields,"baud","baud_error_pct","max_reset_s"):
         x = c[key]
+        if key == "theta_C_W" and x is None:
+            continue
         require(type(x) in (int,float) and math.isfinite(x) and (x > 0 or key == "ambient_C"
                 or (x == 0 and key in ("stray_pF","load_error_pF","load_A"))), "invalid " + key)
     require(c["min_V"] <= c["max_V"] and isinstance(c["bypass_F"],list) and c["bypass_F"]
@@ -252,11 +372,22 @@ def evaluate(design, spec, folder):
     if reg:
         out = reg["output_V"]
         watts = (c["max_V"]-out)*c["load_A"] + c["max_V"]*reg["iq_A"]
-        temp = c["ambient_C"] + watts*c["theta_C_W"]
+        temp = None if c["theta_C_W"] is None else c["ambient_C"] + watts*c["theta_C_W"]
         power.update(dissipation_W=watts, junction_C=temp, dropout_margin_V=c["min_V"]-out-reg["dropout_V"])
-        check(c["min_V"] >= out + reg["dropout_V"], "ldo dropout")
+        if c["load_A"] > reg.get("dropout_at_A",reg["max_A"]):
+            power["dropout_margin_V"] = None
+            pending["dropout"] = "load exceeds characterized dropout current"
+        else:
+            check(c["min_V"] >= out + reg["dropout_V"], "ldo dropout")
         check(c["max_V"] <= reg["max_input_V"] and c["load_A"] <= reg["max_A"], "ldo input or current rating")
-        check(temp <= reg["max_C"], "ldo junction temperature")
+        if temp is None or reg.get("max_C") is None:
+            pending["thermal"] = "missing board thermal resistance or junction temperature limit"
+        else:
+            check(temp <= reg["max_C"], "ldo junction temperature")
+        if "ic_only_W" in reg:
+            power.update(ic_only_margin_W=reg["ic_only_W"]-watts,rating_C=reg["rating_C"])
+            if watts > reg["ic_only_W"] or c["ambient_C"] > reg["rating_C"]:
+                pending["package"] = "verify board dissipation and ambient derating"
         if groups["usb_sink"] and (usb := one("usb_sink")):
             check(c["max_V"] <= usb["max_input_V"] and c["load_A"]+reg["iq_A"] <= usb["max_A"],
                   "USB connector rating")
@@ -269,7 +400,7 @@ def evaluate(design, spec, folder):
         pair = frozenset(m["pins"].values())
         if ref not in facts:
             continue
-        a, value = facts[ref], parts[ref]["value"]
+        a, value = facts[ref], passive_value(parts[ref])
         if m["kind"] == "resistor":
             require(pair in ({"reset","supply"}, {"boot","gnd"}, {"cc1","gnd"}, {"cc2","gnd"}),
                     ref + " unsupported resistor topology")
@@ -299,6 +430,7 @@ def evaluate(design, spec, folder):
         if reset and caps["reset"]:
             signal["reset_s"] = reset[0]*sum(a["F"] for a in caps["reset"])
             check(signal["reset_s"] <= c["max_reset_s"], "reset time constant")
+    local_capacitors(models,groups,facts,result)
     if not any(ref in pending for ref in groups["capacitor"]):
         check(bool(caps["reset"]) and bool(caps["vin"]), "reset or input capacitor missing")
         available = [a["F"] for a in caps["supply"] if a["technology"] == "ceramic"]

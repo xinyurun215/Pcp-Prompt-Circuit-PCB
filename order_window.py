@@ -185,18 +185,29 @@ def audit_text(report):
         lines.append(f"参数待核 · {gap['parameter']} · {gap['supply_V']} V · {gap['reason']}")
     if checks := report.get("controller"):
         labels = dict(dissipation_W="稳压损耗 W", junction_C="结温 ℃", dropout_margin_V="压差余量 V",
+                      ic_only_margin_W="单器件耗散余量 W", rating_C="额定条件 ℃",
                       input_upper_F="输入电容上限 F", reset_s="复位时间常数 s", load_pF="晶体负载 pF",
                       load_low_pF="负载下限 pF", load_high_pF="负载上限 pF", clock_Hz="时钟 Hz",
                       divider="串口分频", baud="波特率", baud_error_pct="波特率误差 %")
         for label, section in (("电源估算", "power"), ("时钟与接口估算", "signal")):
             values = checks[section]
             if values:
-                lines.append(label + " · " + "，".join(f"{labels.get(k,k)}={v:.6g}" for k,v in values.items()))
+                lines.append(label + " · " + "，".join(
+                    f"{labels.get(k,k)}=" + ("待核" if v is None else f"{v:.6g}") for k,v in values.items()))
+        for pin,row in checks.get("pin_bypass",{}).items():
+            missing = "、".join(f"{v*1e9:g} nF" for v in row["missing_F"])
+            detail = "缺少 "+missing if missing else "匹配 "+"、".join(row["matched"])
+            lines.append(f"本地去耦 · {pin} · {detail}")
+        for role,row in checks.get("stability",{}).items():
+            label = "稳压输入" if role=="vin" else "稳压输出"
+            if "primary" in row:
+                lines.append(f"{label} · {row['primary']} · 仅计容差下限 {row['tolerance_floor_F']*1e6:g} µF")
         lines.extend("工况假设 · " + note for note in checks["conditions"]["assumptions"])
         if usb := checks.get("usb_input"):
             lines.append(f"USB 直连电容余量 {usb['margin_F']*1e6:.3g} µF，稳压后标称总电容 "
                          f"{usb['downstream_nominal_F']*1e6:.4g} µF，热插拔浪涌待实测")
-        lines.extend(f"待核 · {key} · {reason}" for key,reason in checks["pending"].items())
+        for key,reason in checks["pending"].items():
+            lines.append(f"待核 · {key} · " + ("，".join(reason) if isinstance(reason,list) else reason))
     if report.get("integration_pending"):
         lines.append(f"待整板集成验证 · {len(report['integration_pending'])} 项")
     for item in report["deferred_checks"]:

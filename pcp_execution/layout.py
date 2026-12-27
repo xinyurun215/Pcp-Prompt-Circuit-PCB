@@ -128,6 +128,7 @@ class Board:
     def __init__(self, frozen, design, library, bounds, profile):
         self.frozen, self.bounds, self.profile = frozen, bounds, profile
         self.width, self.height = profile.size_mm
+        self.mounting_cutouts = profile.mounting_cutouts
         self.fixed = {ref:tuple(p) for ref,p in profile.fixed.items()}
         self.weights = profile.weights
         self.routing = ROUTING | {profile.parallel_metric, *profile.paths}
@@ -172,6 +173,9 @@ class Board:
     def positioned(self, positions):
         return {k: place(self.shapes[k][p[2]], p) for k, p in sorted(positions.items())}
 
+    def clears_holes(self, rect):
+        return all(gap(rect,(x,y,x,y)) >= r+self.profile.hole_gap_mm for x,y,r in self.mounting_cutouts)
+
     def check(self, positions):
         require(positions.keys() == self.shapes.keys(), "incomplete placement")
         placed = self.positioned(positions)
@@ -179,6 +183,8 @@ class Board:
         for k, (body, pins) in placed.items():
             if not inside(body, self.width, self.height, self.profile.overhang.get(k)):
                 errors.append("outline:" + k)
+            if not self.clears_holes(body):
+                errors.append("mounting_hole:"+k)
             if k not in self.fixed and any(gap(body,r) < self.clearance for r in self.profile.keepouts):
                 errors.append("keepout:"+k)
             for pin, (rect, _, _) in pins.items():
@@ -251,7 +257,7 @@ class Board:
         if k in self.fixed:
             return False
         rect = place(self.shapes[k][position[2]],position)[0]
-        return inside(rect,self.width,self.height) and all(gap(rect,r) >= self.clearance for r in self.profile.keepouts) and all(
+        return inside(rect,self.width,self.height) and self.clears_holes(rect) and all(gap(rect,r) >= self.clearance for r in self.profile.keepouts) and all(
             gap(rect, body) >= self.clearance for other,(body,_) in placed.items() if k != other)
 
     def anchored(self):
@@ -263,17 +269,24 @@ class Board:
             placed = self.positioned(positions)
             point = center(placed[part][1][number][0])
             choices = []
-            for i in range(-16,17):
-                for j in range(-16,17):
-                    for angle, shape in self.shapes[ref].items():
-                        pos = ((round(point[0]*4)+i)/4, (round(point[1]*4)+j)/4, angle)
-                        if not self.fits(ref,pos,placed):
+            # A large package may have its nearest pad several mm from its origin.
+            # Keep the original search first, then try the outer ring if it was empty.
+            for steps in (16, 32):
+                for i in range(-steps, steps+1):
+                    for j in range(-steps, steps+1):
+                        if steps > 16 and max(abs(i),abs(j)) <= 16:
                             continue
-                        _, lands = place(shape,pos)
-                        if any(min(r[0],r[1],self.width-r[2],self.height-r[3]) < self.profile.edge_mm
-                               for r,_,_ in lands.values()):
-                            continue
-                        choices.append((dist(point,center(lands[pad][0])),pos))
+                        for angle, shape in self.shapes[ref].items():
+                            pos = ((round(point[0]*4)+i)/4, (round(point[1]*4)+j)/4, angle)
+                            if not self.fits(ref,pos,placed):
+                                continue
+                            _, lands = place(shape,pos)
+                            if any(min(r[0],r[1],self.width-r[2],self.height-r[3]) < self.profile.edge_mm
+                                   for r,_,_ in lands.values()):
+                                continue
+                            choices.append((dist(point,center(lands[pad][0])),pos))
+                if choices:
+                    break
             if not choices:
                 return dict(status="HOLD",reason="no placement found for "+ref)
             positions[ref] = min(choices)[1]

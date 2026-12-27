@@ -59,6 +59,68 @@ python -B -m unittest discover -s tests -p test_pcb_probe.py -v
 
 本机证据在 `evidence/p2/cli-20261221/`。写前输入在 `write1/expected.json`，三次会话分别见 `write1/`、`reopen1/`、`source1/` 下的 `trace.jsonl` 和开关记录。工程快照为 `PCP-P2-IO-20261221/`，保留整个目录。对照结果见 `comparison.json`，从仓库根目录执行 `python -B -m evidence.p2.cli-20261221.verify` 可离线重放 9 个改错副本和恢复验证。一次性写入脚本仅作本机操作记录，未注册为模型工具。
 
+## P5 后的板级约束提案
+
+从主仓运行 `python -m pcp_execution.board_constraints`。该入口只读核对正式计划、原始提交和器件证据，并逐脚比对重开的原理图。输出是供工程师复核的 `pcp.board_proposal.v1`。程序在内存中用同一套 `BoardProfile`、布局搜索与寻路器试算，无须提供旧布局或示例板配置。候选始终为 HOLD，`release=false`。未取得工程写入权限。
+
+### 模型提取与离线复核
+
+先用 `board_intent` 读取工单。该命令会把工单原文发给本机已配置的 DeepSeek Flash，最多两次请求，输出目录须为新路径。以下示例使用已批准的四层工单。
+
+```powershell
+$order = "orders/p5-mcu-4l/v-bd2d4f590d058ccad3e8/order.json"
+python -B -m pcp_execution.board_intent --order $order --out evidence/p5/new-intent
+```
+
+第一轮模型用注册工具标注约束字段、来源键和逐字引文。程序从引文读取数值、换算单位、检查孔位、覆盖和已知明确要求。第二轮同模型在新请求中核对原文与提案，只能返回已核来源和问题。存在冲突、漏项、无法支持的几何或复核问题时停止。读取 `intent.json` 的 `order_limits`、`pending` 和 `unquoted`。未引用文字可能含有插拔空间等定性要求，须结合原文复核。两次模型判断不保证语义完整。
+
+在下方同一工单的试排命令追加 `--intent evidence/p5/new-intent`。程序离线重放该目录的请求、原始响应和工具证据，重新计算约束并核对工单身份。手改摘要不能替代原始证据。证据不匹配或待核时不生成配置。模型仅解释工单，不能审批或写工程。省略 `--intent` 保留原来的离线解析入口，不触发模型调用。
+
+当前支持嘉立创、FR-4、矩形板框、双层或双内层地的四层板、板厚、1 oz 外铜、供电座沿指定边居中、左下原点下的同径圆形非金属化孔、USB 差分目标。尺寸引文可使用 mm、cm、µm、um 或 mil，同一引文须统一单位。未覆盖任意自由文本和任意孔型。见[调用与回放记录](../evidence/p5/intent-20261226/verified.json)和[结果图](../evidence/p5/intent-20261226/overview.png)。
+
+### 历史工单试排与试布
+
+四层本机复验命令如下。输出文件须为新路径，省略 `--try-route` 时只试排并检查 USB 引出。
+
+```powershell
+$p5 = "evidence/p5"
+$circuit = "$p5/design-4l-20261226"
+$plan = "orders/p5-mcu-4l/v-bd2d4f590d058ccad3e8/plan-76e8080e52294efeaa5602bd491daf69"
+python -m pcp_execution.board_constraints --try-route `
+  --run "$plan/run-fe1e032e682d491780a32629ec1bad32" `
+  --parameters "$circuit/review-fe1e032e/parameters.json" `
+  --reopen "$p5/schematic-4l-20261226-r1/reopen" `
+  --schematic "$p5/schematic-4l-20261226-r1/PCP-MCU-4L-8f2a4a96e1a7-R1/sch/Schematic1/P1.esch2" `
+  --library "$p5/pcb-4l-20261226/library.json" `
+  --fab "evidence/p1/constraints-20261220/jlc.html" `
+  --stack "$circuit/stack.json" --out "$p5/proposal-4l.json"
+```
+
+双层复验沿用上面的 `$p5`，不传差分叠层。
+
+```powershell
+$plan = "orders/p5-mcu-2l/v-31282389e4d35c3de993/plan-37ff245875ff428d8de4a4169f7f02c0"
+$run = "$plan/run-usb-input-20261222-01"
+python -m pcp_execution.board_constraints --try-route `
+  --run $run --parameters "$run/parameters.json" `
+  --reopen "$p5/schematic-2l-20261222/reopen" `
+  --schematic "$p5/schematic-2l-20261222/PCP-MCU-2L-16eace427915/sch/Schematic1/P1.esch2" `
+  --library "$p5/schematic-2l-20261222/library.json" `
+  --fab "evidence/p1/constraints-20261220/jlc.html" --out "$p5/proposal-2l.json"
+```
+
+- `order_limits` 保留中文原文和来源。板框、层数及适用的 USB 差分目标必须明确。支持“板厚 1.6 mm”“外层铜厚 1 oz”等写法。明确指定的板厚、铜厚和安装孔参与板级配置指纹。差分叠层标称厚度必须与工单相符。板厂快照只支持普通 1 oz 双层或多层规则，其他铜厚及冲突项会阻止生成配置。成品厚度、板边及过孔工艺仍须核实。
+- 两针电源座支持“左边缘居中放置两针 5 V 电源输入座”等四边居中指令，按旋转后的封装外框居中，退让 1 mm 是试排假设。USB 入口仅支持下边。未指定边时仍试排在下边。识别出位置要求却无法确定边和居中方式时转待核。
+- 圆形非金属化安装孔需明确左下原点、X 向右、Y 向上。例如“以板框左下角为原点，向右为 X 正向、向上为 Y 正向。在 (33, 3) mm 和 (33, 21) mm 各开一个直径 2.2 mm 的非金属化安装孔。” `board.mounting_holes_mm` 存放横坐标、纵坐标、直径，单位为毫米。孔越界、相交、坐标系或描述不支持时转待核。固定器件和移动器件都检查孔距，双面走线、过孔及 USB 引出均避孔，净距见 `trial.routing.mounting_gaps`。只支持有限中文句式，未覆盖任意自然语言、紧固件空间或工程钻孔写入。见[冻结工单和合成焊盘对照](../evidence/p5/order-constraints-20261226/verified.json)。
+- `sources` 沿用控制器审核的器件来源和参数。电源域先按模块归属，再按设计表中的物理脚号或电源名选择同网目标。多个同网脚无明确指向时优先选使用次数少的脚。固定位置是试排假设。接口在边缘，主控朝向依据接口距离或 USB 对齐，稳压器在板宽的 1/5、板高的 1/4 处。禁放区只为 USB 引出预留。外壳、插拔空间和机械定位仍待确认。
+- 四针 SWD（串行调试）接口核对参考电源、地、数据和时钟，五针版另查复位。主控复位脚和复位网络仍须核对。无源晶体支持双脚，或两个振荡端加两个外壳地脚。振荡端可互换，两个地脚须分别接地，负载电容按实际网络选取邻近焊盘。
+- 电阻、电容数值末尾可附空格和与器件记录一致的封装名。主控与稳压器共用的电容须接同一电源与地，且两端各有独立归属、容量更小的同网电容。满足条件时先安排本地电容，再建议共享电容靠近稳压输出，记录在 `trial.shared_storage`。条件不满足时停止提案。此规则只决定试排优先级，去耦和稳压稳定性仍需另核。见 [F030 接线及邻近关系复验](../evidence/p5/controller-adapt-20261227/f030.json)。
+- `board.priority` 规定电源网内的引脚顺序。`trial.strategy` 按功能安排网络先后。首次试布若有失败引脚，保留晶振优先，按电容量从小到大再排电阻，只在失败引脚减少时选择新稿。分别检查 `trial.original` 或 `trial.retry`。试排先搜器件中心 ±4 mm，无可行位置才扩至 ±8 mm。
+- 试布必须传 `--schematic`。程序按重开网表中的本地封装编号查找原理图内嵌定义，核对封装来源、焊盘号、层别和包围框。缺文件、封装不一致或第 12 层出现不支持的切孔时停止试布，原因见 `pending.locators`。仅试排可省略原理图，此时 `trial.locators_mm` 为 null，孔位未核。
+- `footprint_locators_mil` 记录各器件的圆形定位孔局部坐标和半径，单位为密耳。`trial.locators_mm` 为旋转平移后的板上坐标及半径，单位为毫米。两面走线、过孔和 USB 引出均须避孔。`trial.routing.locator_gaps` 给出铜边到孔边的最小间距及试算阈值。未确认孔位与厂家图纸一致，未计实际铺铜或原生 DRC（设计规则检查）。
+- USB 引出仍只支持当前封装几何和两层内地。输入需提供已有叠层参数及同目录的 `stackup.bin`。程序复查铜与介质厚度、重算平行段估值。线宽和间距来自已支持的引出条件，未自动求解任意阻抗、等长或制造公差。
+- 退出码 0 只表示已生成配置。检查 `pending`、`trial.routing.failed` 和上游状态。当前依赖已有控制器参数、手册摘录和封装快照。[F030 新工单](../evidence/p5/unseen-f030-20261226/report.md)只跑到候选和审核，未整板试布。旧样板试布漏计定位孔，两板均有电源线穿孔。见[改前改后对照](../evidence/p5/locator-check-20261226/final/comparison.png)和[独立复算](../evidence/p5/locator-check-20261226/final/verified.json)。
+
 ## P5 双层布局候选
 
 通用入口 `layout_agent.load_task` 读取已复核的原理图、冻结网表、约束来源及规则文件的 `board` 字段。无历史布局时只传 `library_path`（命令行参数 `--library`），不提供旧板检查工具。全部分区失败时可依照返回原因重试。板级参数见 [MCU 示例](../examples/mcu_board.json)。自定义测量名不得覆盖板宽、间距等固有指标。密集区域的丝印先按邻近位置试排，无空间时再沿其他外框边缘寻找空位，实际字形和可读性仍需在工程内确认。
@@ -399,6 +461,14 @@ python -B -m pcp_execution.revision --inputs <正式计划目录> --run <设计�
 - `integration_ids` 仅列出已经分配给整板集成、留待工程阶段验证的需求编号。只有正式计划中完全由集成模块承担的条目会单列，其他未覆盖需求继续阻塞。
 
 明确接错或超限返回 REJECT（退回）。资料不全、输入不支持或存在未解决风险时保留 HOLD（待核）。DESIGN_PASS（设计级通过）仅覆盖声明工况及可支持的功能，实测项和工程项单列，始终 `release=false`。授权接线修订后，模型能收到实际失败项及计算结果，沿用原物料，修订另存复核。默认不调用模型。
+
+### 控制器逐脚去耦、稳压与热核对
+
+下列检查由审核端提供的器件资料启用。没有这些字段的历史工单仍按原规则审核，不据此推断已经做过逐脚检查。参见 [F030 标称输入](../evidence/p5/controller-electrical-20261227/nominal.json)和[压力工况](../evidence/p5/controller-electrical-20261227/stress.json)。
+
+- 在主控资料的 `attributes.pin_bypass_F` 中按物理电源脚列出所需陶瓷电容，例如 `{"5":[1e-8,1e-6]}`。在各电容的 `models` 条目中用 `local_to` 指明目标，如 `U1.5`。每个目标单独匹配，重复容量要有相应数量的器件。另查原有电源网总清单 `bypass_F`。试排将核对指定目标与实际网络、模块、引脚提示是否相符。物理距离仍须在板图中验证。
+- 稳压器的 `min_input_F` 启用局部输入输出检查，输出沿用 `min_output_F`。输入和输出各筛选一颗符合指定技术类型的较大电容，分别检查标称值、容差下限及有效容量。电容资料的 `operating` 应有 `min_F` 以及适用的 `max_V`、`min_C`、`max_C`。输出电容和稳压器资料中的 `esr_ohm` 分别为实际与允许的 ESR（等效串联电阻）上下限。并联网络、缺证或工况超出资料覆盖时保留待核。典型曲线不能代替保证下限。此处只筛查必要条件，未验证环路相位裕量或负载瞬态。
+- 稳压器压差参数可用 `dropout_at_A` 标明测试电流。负载超过该值时不报告压差余量。`ic_only_W` 与 `rating_C` 记录单器件耗散额定值及对应环境温度。超出该参考条件时须补证实际板的散热或降额能力。没有适用的最大结温可在提供单器件额定条件后将 `max_C` 置空。未知板级热阻用 `theta_C_W: null` 表达，结温显示待核，不套用其他参考板的额定值。
 
 ### USB-C 输入电容局部换料
 

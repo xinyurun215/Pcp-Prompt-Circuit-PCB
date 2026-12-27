@@ -123,7 +123,7 @@ def obstacles(pads, holes, lines, vias, net, width, profile):
 
     for p in pads.values():
         avoid(box(*p["bounds"]), p["net"], slice(None) if p["through"] else 0, True)
-    for x, y, r in holes:
+    for x, y, r in (*holes, *profile.mounting_cutouts):
         avoid(Point(x, y).buffer(r), None, slice(None))
     for n, layer, x, y, u, v, w in lines:
         avoid(LineString([(x, y), (u, v)]).buffer(w/2), n, layer-1)
@@ -208,7 +208,7 @@ def segments(path):
         i = j
 
 
-def usb_escape(pads, profile):
+def usb_escape(pads, profile, holes=()):
     """Route both plug orientations around opposite sides of the contact row."""
     lines = []
     def path(net, *points):
@@ -236,6 +236,8 @@ def usb_escape(pads, profile):
         path(channel,start,(start[0],start[1]+.8),(end[0],start[1]+1.5),end)
     for i,(net,_,a,b,c,d,w) in enumerate(lines):
         trace = LineString([(a,b),(c,d)])
+        for x, y, radius in (*holes, *profile.mounting_cutouts):
+            require(trace.distance(Point(x,y)) >= profile.hole_gap_mm+radius+w/2, "USB locator clearance")
         for pin,p in pads.items():
             if p["net"] != net:
                 require(trace.distance(box(*p["bounds"])) >= profile.gap_mm+w/2, "USB clearance "+pin)
@@ -249,7 +251,7 @@ def usb_escape(pads, profile):
 def route(pads, holes, strategy, profile, *, fixed=None, roots=None):
     """Prewired outer-layer escapes are obstacles, but allow new vias and plane connections."""
     profile.validate_nets({k:p["net"] for k,p in pads.items()})
-    prewired = usb_escape(pads,profile) if profile.usb_channels else []
+    prewired = usb_escape(pads,profile,holes) if profile.usb_channels else []
     if fixed is not None and prewired:
         locked = {line[0] for line in prewired}
         require(not locked.intersection(strategy["order"]) and

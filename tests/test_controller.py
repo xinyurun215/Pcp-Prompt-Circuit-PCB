@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from pcp_execution.controller import evaluate
+from pcp_execution.controller import evaluate, topology
 from pcp_execution.documents import sha
 from pcp_requirements.order import fingerprint
 
@@ -53,6 +53,73 @@ class ControllerTests(unittest.TestCase):
         self.cfg["design"]=fingerprint(self.d)
         return evaluate(self.d,self.cfg,self.root)
 
+    def attributes(self,ref,**changes):
+        source=self.cfg["sources"][self.cfg["models"][ref]["code"]]
+        doc=json.loads((self.root/(source["reference"]+".json")).read_bytes())
+        doc["attributes"].update(changes)
+        raw=json.dumps(doc).encode()
+        source["reference"]=sha(raw)
+        (self.root/(sha(raw)+".json")).write_bytes(raw)
+
+    def test_pin_bypass_cannot_borrow_from_the_same_rail_or_reuse_one_cap(self):
+        self.attributes("chip",pin_bypass_F={"2":[1e-7]})
+        self.cfg["models"]["near"]["local_to"]="chip.2"
+        self.assertEqual(self.check()["pin_bypass"]["chip.2"]["matched"],["near"])
+        self.attributes("chip",pin_bypass_F={"2":[1e-7,1e-7]})
+        self.assertEqual(self.check()["pin_bypass"]["chip.2"]["missing_F"],[1e-7])
+        unrelated = self.cfg["sources"].pop(self.cfg["models"]["right"]["code"])
+        partial = self.check()
+        self.assertIn("right",partial["pending"])
+        self.assertIn("chip.2 missing local bypass 1e-07 F",partial["errors"])
+        self.cfg["sources"][self.cfg["models"]["right"]["code"]] = unrelated
+        self.cfg["models"]["near"]["local_to"]="reg.1"
+        self.assertTrue(self.check()["errors"])
+        self.cfg["models"]["near"]["local_to"]="chip.3"
+        with self.assertRaisesRegex(ValueError,"local"):
+            self.check()
+
+    def test_regulator_local_caps_under_bias_and_esr(self):
+        self.attributes("reg",min_input_F=8e-7,min_output_F=8e-7,esr_ohm=[.01,.2])
+        for ref,pin in [("bulk","1"),("in","3")]:
+            self.cfg["models"][ref]["local_to"]="reg."+pin
+        r=self.check()
+        self.assertIn("stability",r["pending"])
+        self.assertAlmostEqual(r["stability"]["supply"]["tolerance_floor_F"],.95e-6)
+        limits=dict(min_F=8.5e-7,max_V=6,min_C=-10,max_C=65,esr_ohm=[.02,.1])
+        for ref in ("bulk","in"):
+            self.attributes(ref,operating=limits)
+        self.assertEqual(self.check()["pending"],{})
+        self.attributes("bulk",operating=dict(limits,min_F=6e-7))
+        self.assertIn("ldo supply effective capacitance",self.check()["errors"])
+        self.attributes("bulk",operating=dict(limits,esr_ohm=[.02,.25]))
+        self.assertIn("ldo output ESR",self.check()["errors"])
+        self.attributes("bulk",operating=dict(limits,max_V=2))
+        self.assertIn("stability",self.check()["pending"])
+        self.attributes("bulk",operating=dict(min_F=1e-6))
+        self.assertIn("stability",self.check()["pending"])
+        del self.cfg["models"]["bulk"]["local_to"]
+        self.assertIn("ldo supply local capacitor",self.check()["errors"])
+
+    def test_package_screen_keeps_unknown_thermal_conditions_pending(self):
+        self.attributes("reg",ic_only_W=.12,rating_C=25,max_C=None,dropout_at_A=.04)
+        self.cfg["conditions"]["theta_C_W"]=None
+        result=self.check()
+        self.assertAlmostEqual(result["power"]["ic_only_margin_W"],-.0105)
+        self.assertIsNone(result["power"]["junction_C"])
+        self.assertIsNone(result["power"]["dropout_margin_V"])
+        self.assertIn("thermal",result["pending"])
+        self.assertIn("dropout",result["pending"])
+        from order_window import audit_text
+        lines=audit_text(dict(status="HOLD",controller=result,library_checked=[],pending=[],
+                              component_basis={},deferred_checks=[]))
+        self.assertIn("结温 ℃=待核"," ".join(lines))
+        self.assertIn("压差余量 V=待核"," ".join(lines))
+        self.cfg["conditions"]["load_A"]=.02
+        result=self.check()
+        self.assertGreater(result["power"]["ic_only_margin_W"],0)
+        self.assertIn("thermal",result["pending"])
+        self.assertNotIn("dropout",result["pending"])
+
     def test_operating_point_and_order(self):
         r=self.check()
         self.assertEqual((r["errors"],r["pending"]),([],{}))
@@ -86,6 +153,17 @@ class ControllerTests(unittest.TestCase):
                 self.assertTrue(self.check()["errors"])
                 self.cfg=saved
 
+    def test_passive_value_accepts_only_its_own_package_suffix(self):
+        parts = {p["ref"]:p for p in self.d["parts"]}
+        parts["near"]["value"] = "100 nF/10V P"
+        parts["bias"]["value"] = "4.7 kΩ P"
+        self.assertFalse(self.check()["errors"])
+        parts["near"]["value"] = "100 nF/16V P"
+        self.assertIn("near voltage rating mismatch",self.check()["errors"])
+        parts["near"]["value"] = "100 nF OTHER"
+        with self.assertRaisesRegex(ValueError,"invalid value"):
+            self.check()
+
     def test_nonpolar_reversal_and_crystal_tolerance(self):
         for i in (5,6,8):
             a,b=self.d["parts"][i]["pins"]
@@ -93,6 +171,47 @@ class ControllerTests(unittest.TestCase):
         self.assertFalse(self.check()["errors"])
         self.cfg["conditions"]["load_error_pF"]=.3
         self.assertIn("crystal load",self.check()["errors"])
+
+    def test_four_contact_debug_and_grounded_crystal(self):
+        models = self.cfg["models"]
+        parts = {p["ref"]:p for p in self.d["parts"]}
+        def replace_pins(ref, roles):
+            model = models[ref]
+            pins = model["pins"] = {str(i):role for i,role in enumerate(roles.split(),1)}
+            parts[ref]["pins"] = [dict(number=n,name=n,net="wire_"+r) for n,r in pins.items()]
+            source = self.cfg["sources"][model["code"]]
+            doc = json.loads((self.root/(source["reference"]+".json")).read_bytes())
+            raw = json.dumps(doc | {"pins":pins}).encode()
+            source["reference"] = sha(raw)
+            (self.root/(source["reference"]+".json")).write_bytes(raw)
+
+        replace_pins("probe","gnd swclk supply swdio")
+        replace_pins("clock","gnd xin gnd xout")
+        r = self.check()
+        self.assertEqual((r["errors"],r["pending"]),([],{}))
+        self.assertAlmostEqual(r["signal"]["load_pF"],11)
+        for ref in ("probe","clock"):
+            for pin in parts[ref]["pins"]:
+                with self.subTest(ref=ref,pin=pin["number"]):
+                    old = pin["net"]
+                    pin["net"] = "open"
+                    self.assertTrue(self.check()["errors"])
+                    pin["net"] = old
+        a,b,c,d = parts["clock"]["pins"]
+        a["net"],b["net"] = b["net"],a["net"]
+        self.assertTrue(self.check()["errors"])
+        a["net"],b["net"] = b["net"],a["net"]
+        b["net"],d["net"] = d["net"],b["net"]
+        self.assertFalse(self.check()["errors"])
+        for ref,roles in [("probe","supply swdio swclk reset"),("probe","gnd swclk supply swdio nc"),
+                          ("clock","xin gnd xout nc"),("clock","gnd xin xout")]:
+            with self.subTest(roles=roles):
+                bad = deepcopy(models)
+                bad[ref]["pins"] = {str(i):r for i,r in enumerate(roles.split(),1)}
+                altered = deepcopy(parts)
+                altered[ref]["pins"] = [dict(number=n,net="wire_"+r) for n,r in bad[ref]["pins"].items()]
+                with self.assertRaisesRegex(ValueError,ref):
+                    topology(altered,bad,{},[])
 
     def test_supply_short_does_not_reverse_a_correct_capacitor(self):
         entry=self.cfg["sources"]["C509"]

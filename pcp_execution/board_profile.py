@@ -1,9 +1,18 @@
 """Validated board-specific decisions shared by placement, routing, and local search."""
 from dataclasses import asdict, dataclass, field
-from math import isfinite
+from math import dist, isfinite
 
 from pcp_requirements.order import fingerprint
 from .pin_review import require
+
+
+def check_mounting_holes(size, holes):
+    w, h = size
+    for i, (x, y, d) in enumerate(holes):
+        require(all(type(v) in (int,float) and isfinite(v) for v in (x,y,d))
+                and 0 < d/2 < min(x, w-x, y, h-y), "invalid mounting hole or outside outline")
+        require(all(dist((x,y),(a,b)) > (d+other)/2 for a,b,other in holes[:i]),
+                "overlapping mounting holes")
 
 
 @dataclass(frozen=True)
@@ -34,6 +43,9 @@ class BoardProfile:
     usb_channels: list = field(default_factory=list)
     anchors: list = field(default_factory=list)
     keepouts: list = field(default_factory=list)
+    mounting_holes_mm: list = field(default_factory=list)
+    thickness_mm: float | None = None
+    outer_copper_oz: float | None = None
 
     def __post_init__(self):
         w,h = self.size_mm
@@ -47,6 +59,9 @@ class BoardProfile:
                 and (self.copper_layers == 2 or self.plane), "invalid copper stack")
         require(all(0 <= a < c <= w and 0 <= b < d <= h for a,b,c,d in self.keepouts),
                 "invalid placement keepout")
+        check_mounting_holes(self.size_mm, self.mounting_holes_mm)
+        require(all(v is None or type(v) in (int,float) and isfinite(v) and v > 0
+                    for v in (self.thickness_mm,self.outer_copper_oz)), "invalid board process")
         for widths in [self.widths_mm,*self.net_widths_mm.values()]:
             require(widths and all(isfinite(x) and x > 0 for x in widths), "invalid trace widths")
         require(all(len(set(pair)) == len(pair) == 2 for pair in self.avoid_parallel), "invalid pair")
@@ -66,10 +81,15 @@ class BoardProfile:
     def digest(self):
         data = asdict(self)
         # Preserve frozen two-layer approvals when optional constraints are absent.
-        for key, default in (("copper_layers",2),("usb_channels",[]),("anchors",[]),("keepouts",[])):
+        for key, default in (("copper_layers",2),("usb_channels",[]),("anchors",[]),("keepouts",[]),
+                             ("mounting_holes_mm",[]),("thickness_mm",None),("outer_copper_oz",None)):
             if data[key] == default:
                 del data[key]
         return fingerprint(data)
+
+    @property
+    def mounting_cutouts(self):
+        return [(x,y,d/2) for x,y,d in self.mounting_holes_mm]
 
     @property
     def plane_layers(self):
