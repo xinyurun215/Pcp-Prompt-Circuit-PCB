@@ -1,7 +1,7 @@
 import unittest
 from hashlib import sha256
 
-from shapely import LineString, Polygon, box, union_all
+from shapely import LineString, Point, Polygon, box, union_all
 
 from pcp_execution.lamp_routing import obstacles, parallel_exclusions, pathfind, route, segments
 from pcp_execution.route_review import copper, parallel_mm, topology, verdict
@@ -12,6 +12,62 @@ from pcp_requirements.order import fingerprint
 
 
 class LampRoutingTests(unittest.TestCase):
+    def test_early_escape_preserves_a_pad_between_two_crossing_tracks(self):
+        from pcp_execution.routing import route as route_board
+        pads = {}
+        for net, points in {"upper":[(1,5.55),(9,5.55)], "lower":[(1,4.45),(9,4.45)],
+                            "signal":[(5,5),(5,8)]}.items():
+            for i,(x,y) in enumerate(points):
+                pads[net+str(i)] = dict(net=net, x=x, y=y, through=False,
+                                        bounds=(x-.15,y-.15,x+.15,y+.15))
+        strategy = dict(order=["upper","lower","signal"], via_cost_mm=4,
+                        nets={p["net"]:dict(width_mm=.2) for p in pads.values()})
+        out = route_board(pads, [], strategy, BoardProfile([10,10],None))
+        self.assertFalse(out["failed"])
+        loss = out["escape_losses"]["signal0"]
+        self.assertEqual(loss["closed_by"], "lower")
+        self.assertTrue(loss["lines"])
+        via = out["escapes"]["signal0"]["via"]
+        self.assertIn(["signal",*via,.3,.6], out["vias"])
+        self.assertTrue(any(n == "signal" and layer == 2 and via in (line[:2],line[2:4])
+                            for n,layer,*line in out["lines"]))
+        for net,layer,x,y,u,v,width in out["lines"]:
+            if net != "signal":
+                self.assertGreaterEqual(LineString([(x,y),(u,v)]).distance(Point(via)),
+                                        width/2 + .3 + .1524)
+
+    def test_exit_requires_access_to_every_peer_or_a_clear_layer_change(self):
+        import numpy as np
+        from pcp_execution.routing import trapped
+        blocked = np.ones((2,7,7),dtype=bool)
+        blocked[0,1:4,2] = False
+        drill = np.ones((7,7),dtype=bool)
+        start = (0,1,2)
+        peers = [(0,3,2)]
+        self.assertFalse(trapped(start,peers,blocked,drill,{}))
+        peers.append((0,5,2))
+        drill[2,2] = False
+        self.assertTrue(trapped(start,peers,blocked,drill,{}))
+        blocked[1,2,2] = False
+        self.assertFalse(trapped(start,peers,blocked,drill,{}))
+
+    def test_bottom_escape_reservation_only_restricts_foreign_copper(self):
+        from pcp_execution.routing import obstacles as masks
+        profile = BoardProfile([10,10], None)
+        def check(net, count, widen=()):
+            return masks({}, [], [], [["A",5,5,.3,.6]], net, .2, profile,
+                         escape_count=count, widen=widen)
+        normal, _ = check("B",0)
+        protected, drill = check("B",1)
+        wider, _ = check("B",1,{"A"})
+        own, _ = check("A",1,{"A"})
+        self.assertFalse(normal[1,116,100])
+        self.assertFalse(protected[0,116,100])
+        self.assertTrue(protected[1,116,100] and drill[116,100])
+        self.assertFalse(protected[1,124,100])
+        self.assertTrue(wider[1,124,100])
+        self.assertFalse(own[1,116,100])
+
     def test_slot_clearance_is_distinct_from_pad_clearance(self):
         blocked, drill = obstacles({}, [(10,10,.325)], [], [], "+5V", .30)
         self.assertTrue(blocked[:,215,200].all())

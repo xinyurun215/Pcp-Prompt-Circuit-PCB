@@ -1,12 +1,12 @@
 """Outer-layer routing on a 0.05 mm grid with board-defined reference planes."""
 
-from collections import defaultdict
+from collections import defaultdict, deque
 from heapq import heappop, heappush
 from math import ceil, dist, floor
 import json
 
 import numpy as np
-from shapely import LineString, Point, Polygon, box, intersects_xy
+from shapely import LineString, MultiPoint, Point, Polygon, box, intersects_xy
 
 from .layout import center, turn
 from .pin_review import require
@@ -99,7 +99,7 @@ def mark(mask, shape, margin):
     mask[..., i:a, j:b] |= intersects_xy(obstacle, np.arange(i, a)[:, None]/20, np.arange(j, b)/20)
 
 
-def obstacles(pads, holes, lines, vias, net, width, profile):
+def obstacles(pads, holes, lines, vias, net, width, profile, *, prewired=(), escape_count=0, widen=()):
     shape = tuple(floor(x*20)+1 for x in profile.size_mm)
     blocked = np.zeros((2,*shape), dtype=bool)
     drill = np.zeros(shape, dtype=bool)
@@ -129,6 +129,15 @@ def obstacles(pads, holes, lines, vias, net, width, profile):
         avoid(LineString([(x, y), (u, v)]).buffer(w/2), n, layer-1)
     for n, x, y, _, diameter in vias:
         avoid(Point(x, y).buffer(diameter/2), n, slice(None), True)
+    for _, _, x, y, u, v, w in prewired:
+        # Keep plane antipads outside the full trace width.
+        mark(drill, LineString([(x,y),(u,v)]), w/2+radius+profile.gap_mm+.1)
+    # Leave a trace and its two clearances at the bottom of each early escape.
+    for n,x,y,_,diameter in vias[:escape_count]:
+        if n != net:
+            corridor = (max(diameter,width) if n in widen else width) + 2*(profile.gap_mm+.025)
+            mark(drill, Point(x,y), diameter/2+radius+corridor)
+            mark(blocked[1], Point(x,y), diameter/2+width/2+corridor)
     return blocked, drill
 
 
@@ -248,7 +257,114 @@ def usb_escape(pads, profile, holes=()):
     return lines
 
 
+def trapped(start, peers, blocked, drill, forbidden):
+    """Return the enclosed top region only if it lacks both a via and a route to all peers."""
+    if blocked[start]:
+        return {start[1:]}
+    todo = deque([start[1:]])
+    seen = set(todo)
+    while todo:
+        x, y = todo.popleft()
+        if not drill[x,y] and not blocked[1,x,y]:
+            return set()
+        for dx,dy,_ in STEPS:
+            pos = x+dx, y+dy
+            if pos in seen or not (0 <= pos[0] < drill.shape[0] and 0 <= pos[1] < drill.shape[1]) or blocked[0,pos[0],pos[1]]:
+                continue
+            if forbidden and dx*x+dy*y in forbidden[dx,dy]:
+                continue
+            seen.add(pos)
+            todo.append(pos)
+    return set() if all(node[1:] in seen for node in peers) else seen
+
+
+def escape_losses(pads, holes, strategy, profile, result):
+    """Replay copper prefixes to identify the net which closed each previously viable exit."""
+    prewired = usb_escape(pads,profile,holes) if profile.usb_channels else []
+    locked = {l[0] for l in prewired}
+    order = [n for n in strategy["order"] if n not in locked]
+    escapes = result.get("escapes",{})
+    offset = len(prewired)
+    stages = []
+    for pin,entry in escapes.items():
+        end = offset + entry["segments"]
+        stages.append((pads[pin]["net"],result["lines"][offset:end],[result["vias"][len(stages)]]))
+        offset = end
+    for n in order:
+        stages.append((n,[l for l in result["lines"][offset:] if l[0] == n],
+                         [v for v in result["vias"][len(escapes):] if v[0] == n]))
+    losses = {}
+    for net in sorted({pads[pin]["net"] for pin in result["failed"]}):
+        width = strategy["nets"][net]["width_mm"]
+        nodes = {pin:(0,round(p["x"]*20),round(p["y"]*20))
+                 for pin,p in pads.items() if p["net"] == net}
+        cache = {}
+        def enclosed(count):
+            if count in cache:
+                return cache[count]
+            lines = prewired + [l for _,ls,_ in stages[:count] for l in ls]
+            vias = [v for _,_,vs in stages[:count] for v in vs]
+            blocked, drill = obstacles(pads,holes,lines,vias,net,width,profile,
+                                       prewired=prewired,escape_count=len(escapes),widen=result.get("widened",()))
+            forbidden = parallel_exclusions(lines,net,profile)
+            for pin in list(escapes)[:count]:
+                if pin in nodes:
+                    x,y = escapes[pin]["via"]
+                    drill[round(x*20),round(y*20)] = False  # Existing barrel, no new drill.
+            cache[count] = {pin:region for pin,start in nodes.items()
+                            if pin not in escapes and not pads[pin]["through"]
+                            and (region := trapped(start,nodes.values(),blocked,drill,forbidden))}
+            return cache[count]
+        end = len(escapes) + order.index(net)
+        for pin in enclosed(end):
+            low, high = 0,end
+            if pin in enclosed(0):
+                continue
+            while high-low > 1:
+                mid = (low+high)//2
+                if pin in enclosed(mid):
+                    high = mid
+                else:
+                    low = mid
+            closing, lines, vias = stages[high-1]
+            region = MultiPoint([(x/20,y/20) for x,y in enclosed(high)[pin]])
+            gap = max(profile.gap_mm,profile.sensitive_gap_mm) if profile.paired(net,closing) else profile.gap_mm
+            reach = gap+.025+max(width/2+.05*2**.5,profile.via_mm[1]/2)
+            if high <= len(escapes):
+                reach += profile.via_mm[1] + gap + .025
+            losses[pin] = dict(net=net,closed_by=closing,step=high,
+                               lines=[l for l in lines if region.distance(LineString([l[2:4],l[4:6]])) <= reach+l[6]/2],
+                               vias=[v for v in vias if region.distance(Point(v[1:3])) <= reach+v[4]/2])
+    return losses
+
+
 def route(pads, holes, strategy, profile, *, fixed=None, roots=None):
+    """Keep the requested net order. Only pre-escape pads that lost access during routing."""
+    first = _route(pads,holes,strategy,profile,fixed=fixed,roots=roots)
+    if fixed is not None or not first["failed"]:
+        return first
+    best = current = first
+    losses = {}
+    widen = set()
+    while current["failed"]:
+        new = escape_losses(pads,holes,strategy,profile,current)
+        if new.keys() - losses.keys():
+            losses.update(new)
+        else:
+            # A legal barrel can still be surrounded below. Reserve room for another via once.
+            failed = {pads[k]["net"] for k in current["failed"]}
+            escaped = {pads[k]["net"] for k in current.get("escapes",{})}
+            if not (failed & escaped) - widen:
+                break
+            widen.update(failed & escaped)
+        current = _route(pads,holes,strategy,profile,roots=roots,protect=losses,widen=widen)
+        best = min((best,current), key=lambda r:(len({pads[k]["net"] for k in r["failed"]}),len(r["failed"])))
+    if losses:
+        best["escape_losses"] = losses
+    return best
+
+
+def _route(pads, holes, strategy, profile, *, fixed=None, roots=None, protect=(), widen=()):
     """Prewired outer-layer escapes are obstacles, but allow new vias and plane connections."""
     profile.validate_nets({k:p["net"] for k,p in pads.items()})
     prewired = usb_escape(pads,profile,holes) if profile.usb_channels else []
@@ -283,16 +399,31 @@ def route(pads, holes, strategy, profile, *, fixed=None, roots=None):
         retained.add(profile.plane)
     require(sorted(order + list(retained)) == sorted(active),
             "incomplete fixed copper" if fixed is not None else "incomplete net order")
+    escapes = {}
+    for pin in protect:
+        net = pads[pin]["net"]
+        width = strategy["nets"][net]["width_mm"]
+        blocked, drill = obstacles(pads,holes,lines,vias,net,width,profile,
+                                   prewired=prewired,escape_count=len(escapes),widen=widen)
+        path = pathfind(nets[net][pin],set(),blocked,drill | blocked[1],0,True,
+                        parallel_exclusions(lines,net,profile))
+        if not path:
+            continue
+        before = len(lines)
+        for (_,x,y),(_,u,v) in segments(path[:-1]):
+            lines.append([net,1,x/20,y/20,u/20,v/20,width])
+        _,x,y = path[-1]
+        vias.append([net,x/20,y/20,*profile.via_mm])
+        nets[net][pin] = path[-1]
+        escapes[pin] = dict(via=[x/20,y/20],segments=len(lines)-before)
     for net in order:
         config = strategy["nets"][net]
         width = config["width_mm"]
         require(width in profile.widths(net), "invalid net width")
         ground = net == profile.plane
         remaining = nets[net].copy()
-        blocked, drill = obstacles(pads, holes, lines, vias, net, width, profile)
-        for _, _, x, y, u, v, w in prewired:
-            # Keep plane antipads outside the full trace width.
-            mark(drill, LineString([(x,y),(u,v)]), w/2+profile.via_mm[1]/2+profile.gap_mm+.1)
+        blocked, drill = obstacles(pads,holes,lines,vias,net,width,profile,
+                                   prewired=prewired,escape_count=len(escapes),widen=widen)
         if fixed is not None:
             # Local trials preserve the accepted ground plane and all drilled holes.
             drill[:] = True
@@ -319,11 +450,22 @@ def route(pads, holes, strategy, profile, *, fixed=None, roots=None):
                 continue
             tree.add(remaining.pop(root))
         forbidden = parallel_exclusions(lines, net, profile)
+        # Avoid exhausting the entire board when the destination itself has no exit.
+        enclosed = (trapped(next(iter(tree)),remaining.values(),blocked,drill,forbidden)
+                    if not ground and fixed is None and not forbidden and
+                    all(node[0] == 0 for node in nets[net].values()) else set())
         while remaining:
             pin = min(remaining, key=lambda k:(min((dist(remaining[k], p) for p in tree), default=0), k))
             pin = next((p for p in profile.priority.get(net, []) if p in remaining),pin)
-            path = pathfind(remaining.pop(pin), tree, blocked, drill, strategy["via_cost_mm"]*200,
+            start = remaining.pop(pin)
+            if enclosed and start[1:] not in enclosed:
+                failed.append(pin)
+                continue
+            path = pathfind(start, tree, blocked, drill, strategy["via_cost_mm"]*200,
                             ground, forbidden, smooth=fixed is not None)
+            if not path and pin in escapes:
+                # The barrel is already plated. Its top can still reach the tree if the bottom is enclosed.
+                path = pathfind((0,*start[1:]),tree,blocked,drill,strategy["via_cost_mm"]*200,ground,forbidden)
             if not path:
                 failed.append(pin)
                 continue
@@ -342,6 +484,10 @@ def route(pads, holes, strategy, profile, *, fixed=None, roots=None):
                             bottom_mm=round(sum(dist(l[2:4], l[4:6]) for l in traces if l[1] == 2), 4),
                             vias=sum(v[0] == net for v in vias), segments=len(traces))
     result = dict(lines=lines, vias=vias, branches=log, failed=failed, metrics=metrics, release=False)
+    if escapes:
+        result["escapes"] = escapes
+    if widen:
+        result["widened"] = sorted(widen)
     if profile.copper_layers > 2:
         result["plane_layers"] = profile.plane_layers
     return result
