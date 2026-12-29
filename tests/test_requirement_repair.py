@@ -5,6 +5,7 @@ from unittest.mock import Mock
 from examples.fixture_io import hold_inputs, input_for
 from examples.proposals import proposal
 from order_preview import _reversed_supply, assess_desktop, preview
+from order_window import summary
 from pcp_requirements.chat_producer import align_quotes
 from pcp_requirements.order import work_order
 from pcp_requirements.quantities import boundary_error, dimension_unit, quantities
@@ -195,17 +196,169 @@ class Correction(unittest.TestCase):
         self.doc["issues"] = [dict(kind="question", key="extra", classification="unknown",
                                    scope="function", affects=["press_on"], sources=self.good["sources"],
                                    question="若改接其他按键如何处理？")]
-        report, reviewed = self.assess(dict(self.review, risks={"extra": "工单仅要求原按键行为"}))
+        evidence = dict(key="extra", source="goal", quote="按住按钮时灯亮", reason="工单仅要求原按键行为")
+        report, reviewed = self.assess(dict(self.review, resolutions=[evidence]))
         self.assertEqual(report["risks"][0]["key"], "extra")
         self.assertEqual(report["issues"], [])
         self.assertTrue(report["handoff"]["ready"])
         self.assertIn("annotation", reviewed)
-        for review in (self.review, dict(self.review, risks={"extra": ""}),
+        for review in (self.review, dict(self.review, risks={"extra": "无需澄清"}),
+                       dict(self.review, risks={"extra": ""}),
                        dict(checked=self.review["checked"], findings=[], risks={"extra": "未覆盖"})):
             report, reviewed = self.assess(review)
             self.assertTrue(report["issues"])
             self.assertFalse(report["handoff"]["ready"])
             self.assertFalse(preview(report, self.chat, lambda _: None, reviewed=reviewed)["draft_batches"])
+
+    def test_question_resolution_keeps_the_same_identity_and_clears_the_blocker(self):
+        question = dict(kind="question", key="extra", classification="unknown", scope="function",
+                        affects=["press_on"], sources=self.good["sources"], question="改接其他按键如何处理？")
+        self.doc["issues"] = [question]
+        disputed = dict(checked=self.review["checked"], findings=["[extra] 仍需澄清"])
+        evidence = dict(key="extra", source="goal", quote="按住按钮时灯亮", reason="工单只要求原按键行为")
+        blocked, _ = self.assess(self.review)
+        report, result = self.assess(disputed, dict(self.review, resolutions=[evidence]))
+        self.assertTrue(report["handoff"]["ready"])
+        self.assertEqual(report["risks"][0]["id"], blocked["issues"][0]["id"])
+        self.assertEqual(report["risks"][0]["question"], question["question"])
+        self.assertEqual(report["risks"][0]["evidence"], dict(source=evidence["source"], quote=evidence["quote"]))
+        self.assertEqual(result["resolutions"], [evidence])
+        self.assertNotIn("pending_review", result)
+
+    def test_partial_resolution_does_not_clear_a_different_question(self):
+        questions = [
+            dict(kind="question", key="extra", classification="unknown", scope="function",
+                 affects=["press_on"], sources=self.good["sources"], question="改接其他按键如何处理？"),
+            dict(kind="question", key="safe", classification="unknown", scope="function",
+                 affects=["release_off"], sources=self.doc["nodes"][3]["sources"], question="请确认外接安全边界？"),
+        ]
+        self.doc["issues"] = questions
+        evidence = dict(key="extra", source="goal", quote="按住按钮时灯亮", reason="工单只要求原按键行为")
+        report, _ = self.assess(dict(self.review, resolutions=[evidence]))
+        self.assertEqual([q["key"] for q in report["risks"]], ["extra"])
+        self.assertEqual([q["key"] for q in report["issues"]], ["safe"])
+        self.assertFalse(report["handoff"]["ready"])
+        unresolved = dict(self.review, findings=["[safe] 请确认外接安全边界"])
+        report, result = self.assess(dict(unresolved, resolutions=[evidence]), unresolved)
+        self.assertEqual([q["key"] for q in report["risks"]], ["extra"])
+        self.assertEqual([q["key"] for q in report["issues"]], ["safe"])
+        self.assertEqual(result["pending_review"], unresolved["findings"])
+        self.assertFalse(report["handoff"]["ready"])
+        safe_ref = questions[1]["sources"][0]
+        safe = dict(key="safe", source=safe_ref["source"], quote=safe_ref["quote"], reason="工单已规定边界")
+        reconsider = dict(self.review, findings=["[extra] 仍需澄清"], resolutions=[safe])
+        report, result = self.assess(dict(unresolved, resolutions=[evidence]), reconsider,
+                                     dict(unresolved, resolutions=[evidence]))
+        self.assertFalse(report["handoff"]["ready"])
+        self.assertEqual(result["pending_review"], unresolved["findings"])
+        for invalid in ([dict(evidence, key="safe")], [dict(evidence, key="unknown")], [evidence, evidence]):
+            with self.subTest(invalid=invalid):
+                report, _ = self.assess(dict(self.review, resolutions=invalid))
+                self.assertEqual(len(report["issues"]), 2)
+                self.assertFalse(report["handoff"]["ready"])
+
+    def test_disputed_question_cannot_be_cleared_by_the_legacy_risk_map(self):
+        self.doc["issues"] = [dict(kind="question", key="extra", classification="unknown",
+                                   scope="function", affects=["press_on"], sources=self.good["sources"],
+                                   question="外部接口应使用哪种电平？")]
+        disputed = dict(checked=self.review["checked"], findings=["[extra] 外部接口电平未决定"])
+        report, result = self.assess(disputed, dict(self.review, risks={"extra": "选择默认电平"}))
+        self.assertFalse(report["handoff"]["ready"])
+        self.assertEqual([q["key"] for q in report["issues"]], ["extra"])
+        self.assertEqual(result["pending_review"], disputed["findings"])
+
+    def revision(self, action, keys, ref=None):
+        ref = ref or self.good["sources"][0]
+        return dict(action=action, keys=keys, source=ref["source"], quote=ref["quote"], reason="按原文纠正")
+
+    def reviewed(self, replacements, remove=()):
+        labels = deepcopy(self.review["expected_leaves"])
+        for key in remove:
+            del labels[key]
+        for row in replacements:
+            labels[row["key"]] = {field: row[field] for field in
+                                  ("classification", "priority", "statement", "sources", "acceptance")}
+        return dict(checked=list(labels), findings=[], expected_leaves=labels)
+
+    def test_evidence_scoped_promotion_and_addition_receive_full_review(self):
+        self.doc["nodes"][2]["priority"] = "preference"
+        addon = self.doc["nodes"].pop(3)
+        scopes = [self.revision("promote", ["press_on"]), self.revision("add", [], addon["sources"][0])]
+        feedback = dict(checked=[k for k in self.review["checked"] if k != addon["key"]], findings=[], edits=scopes)
+        patch = dict(rows=[], changes=[dict(scope=0, rows=[self.good]), dict(scope=1, rows=[addon])])
+        invalid = dict(patch, changes=[dict(scope=0, rows=[dict(self.good, priority="must")]), patch["changes"][1]])
+        original = deepcopy(self.doc)
+        report, result = self.assess(feedback, invalid, patch, self.reviewed([self.good, addon]))
+        self.assertTrue(report["handoff"]["ready"])
+        asks = [call.args[1] for call in self.chat.request_json.call_args_list]
+        self.assertEqual(next(r for r in asks[0]["requirements"] if r["key"] == "press_on")["parent"], "behavior")
+        self.assertEqual(asks[-2]["previous_error"], "invalid_requirement_patch")
+        self.assertEqual(set(r["key"] for r in asks[-1]["requirements"]), set(self.review["checked"]))
+        self.assertEqual(result["requirement_repairs"][-1]["patch"], patch)
+        self.assertEqual(self.doc, original)
+        all_preferences = self.reviewed([self.doc["nodes"][2]], remove=(addon["key"],))
+        report, reviewed = self.assess(all_preferences)
+        self.assertEqual(report["handoff"]["blockers"], ["no_explicit_hard_requirement"])
+        draft = preview(report, self.chat, lambda _: None, reviewed=reviewed)
+        self.assertIn("请明确至少一项硬要求", summary(report, draft))
+
+    def test_add_only_supplies_parent_choices_and_occupied_keys(self):
+        addon = self.doc["nodes"].pop(3)
+        missing = dict(checked=[k for k in self.review["checked"] if k != addon["key"]], findings=[],
+                       edits=[self.revision("add", [], addon["sources"][0])])
+        patch = dict(rows=[], changes=[dict(scope=0, rows=[addon])])
+        report, _ = self.assess(missing, patch, self.review)
+        self.assertTrue(report["handoff"]["ready"])
+        request = self.chat.request_json.call_args_list[1].args[1]
+        self.assertEqual(request["edit_rows"], [])
+        self.assertIn(addon["parent"], {g["key"] for g in request["groups"]})
+        self.assertIn("press_on", request["occupied_keys"])
+        self.assertNotIn(addon["key"], request["occupied_keys"])
+
+    def test_split_and_merge_preserve_sources_and_require_fresh_review(self):
+        release = self.doc["nodes"][3]
+        merge = dict(self.good, sources=self.good["sources"] + release["sources"],
+                     statement=self.good["statement"] + release["statement"],
+                     acceptance=self.good["acceptance"] + release["acceptance"])
+        combine = dict(checked=self.review["checked"], findings=[],
+                       edits=[self.revision("merge", ["press_on", "release_off"])])
+        merged_review = self.reviewed([merge], remove=("release_off",))
+        report, _ = self.assess(combine, dict(rows=[], changes=[dict(scope=0, rows=[merge])]), merged_review)
+        self.assertTrue(report["handoff"]["ready"])
+        self.assertEqual([n["key"] for n in report["nodes"] if n["kind"] == "requirement"],
+                         sorted(merged_review["checked"]))
+
+        lost_behavior = dict(merge, statement=self.good["statement"], acceptance=self.good["acceptance"])
+        report, result = self.assess(combine, dict(rows=[], changes=[dict(scope=0, rows=[lost_behavior])]),
+                                     merged_review)
+        self.assertFalse(report["handoff"]["ready"])
+        self.assertEqual(result["error"], "incomplete_review")
+
+        self.doc["nodes"][2:4] = [merge]
+        split = dict(checked=merged_review["checked"], findings=[], edits=[self.revision("split", ["press_on"])])
+        patch = dict(rows=[], changes=[dict(scope=0, rows=[self.good, release])])
+        report, _ = self.assess(split, patch, self.review)
+        self.assertTrue(report["handoff"]["ready"])
+        self.assertEqual([n["key"] for n in report["nodes"] if n["kind"] == "requirement"],
+                         sorted(self.review["checked"]))
+
+    def test_scoped_repair_cannot_downgrade_drop_sources_or_edit_unrelated_rows(self):
+        edits = dict(checked=self.review["checked"], findings=[],
+                     edits=[self.revision("merge", ["press_on", "release_off"])])
+        merge = dict(self.good, sources=self.good["sources"] + self.doc["nodes"][3]["sources"])
+        for rows, unrelated in (([dict(merge, priority="preference")], []),
+                                ([self.good], []), ([merge], [self.doc["nodes"][4]])):
+            with self.subTest(rows=rows, unrelated=unrelated):
+                patch = dict(rows=unrelated, changes=[dict(scope=0, rows=rows)])
+                report, result = self.assess(edits, patch, patch)
+                self.assertFalse(report["handoff"]["ready"])
+                self.assertEqual(result["repair_stop"], "invalid_requirement_patch")
+
+        fabricated = self.revision("add", [])
+        fabricated["quote"] = "不在工单中的条款"
+        report, result = self.assess(dict(edits, edits=[fabricated]))
+        self.assertFalse(report["handoff"]["ready"])
+        self.assertEqual(result["error"], "incomplete_review")
 
     def test_inference_and_conflict_still_block(self):
         for case in ("inference", "conflict"):

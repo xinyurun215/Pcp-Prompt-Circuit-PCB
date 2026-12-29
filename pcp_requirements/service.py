@@ -71,13 +71,15 @@ def assess_candidate(order, candidate, annotation=None, *, reviewer=None, ask_mi
         blockers.append("no_explicit_hard_requirement")
     semantic = (reviewer(deepcopy(order), deepcopy(candidate)) if reviewer is not None
                 else review.check(order, candidate, annotation))
-    risks = semantic.pop("risks", {}) if semantic["status"] == "passed" else {}
+    risks = semantic.pop("risks", {})
     for issue in sorted(candidate["issues"], key=lambda row: row["key"]):
         identity = stable_id(order["order_id"], "I", issue["key"])
         row = dict(issue, id=identity, affects=[node_id(key) for key in issue["affects"]])
+        risk = risks.get(issue["key"])
         if (issue["kind"] == "question" and issue["classification"] == "unknown"
-                and issue["key"] in risks):
-            result.setdefault("risks", []).append(dict(row, reason=risks[issue["key"]]))
+                and isinstance(risk, dict)):
+            row["evidence"] = {field: risk[field] for field in ("source", "quote")}
+            result.setdefault("risks", []).append(dict(row, reason=risk["reason"]))
             continue
         result["issues"].append(row)
         blockers.append(identity)

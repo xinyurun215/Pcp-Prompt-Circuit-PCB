@@ -123,11 +123,11 @@ def summary(report, draft=None):
             f"{e['at']}   {e['code']}" for e in structure["findings"])
     lines = []
     for risk in report.get("risks", []):
-        lines.append(f"额外工况（未承诺） · {risk['question']}\n{risk['reason']}")
+        lines.append(f"额外工况（未承诺） · [{risk['key']}] {risk['question']}\n{risk['reason']}")
     if report["issues"]:
         lines.append("请在左侧补充回答，再重新提交。")
         for issue in report["issues"]:
-            lines.append("• " + (issue.get("question") or issue["explanation"]))
+            lines.append(f"• [{issue['key']}] " + (issue.get("question") or issue["explanation"]))
         if draft and draft.get("findings"):
             lines.extend(plan_text(draft))
         lines.append("")
