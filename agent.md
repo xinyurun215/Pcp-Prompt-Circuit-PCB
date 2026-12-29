@@ -41,6 +41,8 @@ P2 通过版为 `PCP-Lamp-P2-DeepSeek-B4`，由用户批准的 DeepSeek 第二�
 
 ### 仍待验证的通用能力
 
+- [ ] **第二轮盲测 · 需求处理五项修订待模型复测。** 2026-12-29，基线 `0b0d06e` 加工作区改动。[离线复验](evidence/p6/round2-requirements/report.html) · [截图](evidence/p6/round2-requirements/overview.png) · [逐稿结果](evidence/p6/round2-requirements/verified.json) · [153 项测试](evidence/p6/round2-requirements/tests.txt)。五题 8 份原稿回放，原先阻塞的 7 处引文全部定位，第 03 题沿用历史响应，需求报告不变。第 02 题风险分类和第 05 题局部修订使用模拟响应，未重新调用模型或写工程。原成绩不变。后续复测使用[隔离收卷入口](evidence/p6/round2-requirements/exam.py)，原始试卷和脚本保留。
+
 - [x] **P6 后 01、02　保护焊盘出口与已连通网络（两道四层板题）。** [出口保护](evidence/p6/pad-exits-01/report.md)与[局部重布](evidence/p6/local-repair-02/report.md)已分别提交 `7397038`、`3f5b170`。六份布局共 300/300 网连通。
 - [x] **P6 后 03　Astra 布局与布线交叉对照（离线几何）。** 2026-12-29 固定原策略，旧版 `6000798` 在 Astra、PCP 原布局上分别通过 1/2、0/2，新版 `3f5b170` 均为 2/2。Astra 两份原终稿独立复核通过，线孔未改。换成 PCP 布局让 Astra 自主布线，原样通过 0/2，局修后 1/2。数字板仅重布 OUT03，模拟板两次自查请求均因额度不足失败，首稿局修后仍有短接。首轮成绩不变。见[报告与修改量](evidence/p6/astra-cross-03/report.md)、[对照图](evidence/p6/astra-cross-03/comparison.png)和[用量](evidence/p6/astra-cross-03/usage.json)。未写工程，完整几何交接仅作试验。
 - [x] **P6 后 04　Sol 布局预算（宿主离线回放）。** 2026-12-29，基线 `fca6dbd` 加本次改动。恢复时沿用原 4 次总预算，首次重连失败计 1 次，剩余提示依次为 4、3、2、1。两题均复用前三次原始响应，第 4 次只开放提交，由测试程序提交当时最低成本候选 0。数字板 47 件、模拟板 48 件均通过布局复核，工程待核。未重新调用 Sol，原盲测和额外补交成绩不变。见[回放与补测对照](evidence/p6/sol-budget-04/report.md)、[截图](evidence/p6/sol-budget-04/overview.png)和[60 项测试](evidence/p6/sol-budget-04/tests.txt)。

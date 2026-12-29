@@ -24,17 +24,26 @@ def _ask_missing(candidate, errors):
 
 
 def assess(order, producer: Producer, annotation=None, *, reviewer=None, ask_missing=False):
-    result = {"schema": "pcp.requirements.v1", "work_order": order, "root_id": None,
-              "nodes": [], "issues": [], "handoff": {"ready": False, "blockers": []},
-              "validation": {"structure": {"passed": False, "findings": []},
-                             "semantic": {"status": "not_run", "findings": []}}}
-    blockers = result["handoff"]["blockers"]
     try:
         candidate = producer.propose(deepcopy(order))
     except ProducerUnavailable as exc:
-        blockers.append("producer_unavailable")
+        result = _empty_report(order)
+        result["handoff"]["blockers"].append("producer_unavailable")
         result["producer_error"] = str(exc)
         return result
+    return assess_candidate(order, candidate, annotation, reviewer=reviewer, ask_missing=ask_missing)
+
+
+def _empty_report(order):
+    return {"schema": "pcp.requirements.v1", "work_order": order, "root_id": None,
+              "nodes": [], "issues": [], "handoff": {"ready": False, "blockers": []},
+              "validation": {"structure": {"passed": False, "findings": []},
+                             "semantic": {"status": "not_run", "findings": []}}}
+
+
+def assess_candidate(order, candidate, annotation=None, *, reviewer=None, ask_missing=False):
+    result = _empty_report(order)
+    blockers = result["handoff"]["blockers"]
     errors = structure.validate(order, candidate)
     if ask_missing and errors and all(e["code"] == "hard_inference_requires_question" for e in errors):
         candidate = _ask_missing(candidate, errors)
@@ -60,12 +69,18 @@ def assess(order, producer: Producer, annotation=None, *, reviewer=None, ask_mis
                    for node in candidate["nodes"])
     if not has_hard:
         blockers.append("no_explicit_hard_requirement")
-    for issue in sorted(candidate["issues"], key=lambda row: row["key"]):
-        identity = stable_id(order["order_id"], "I", issue["key"])
-        result["issues"].append(dict(issue, id=identity, affects=[node_id(key) for key in issue["affects"]]))
-        blockers.append(identity)
     semantic = (reviewer(deepcopy(order), deepcopy(candidate)) if reviewer is not None
                 else review.check(order, candidate, annotation))
+    risks = semantic.pop("risks", {}) if semantic["status"] == "passed" else {}
+    for issue in sorted(candidate["issues"], key=lambda row: row["key"]):
+        identity = stable_id(order["order_id"], "I", issue["key"])
+        row = dict(issue, id=identity, affects=[node_id(key) for key in issue["affects"]])
+        if (issue["kind"] == "question" and issue["classification"] == "unknown"
+                and issue["key"] in risks):
+            result.setdefault("risks", []).append(dict(row, reason=risks[issue["key"]]))
+            continue
+        result["issues"].append(row)
+        blockers.append(identity)
     if semantic["status"] != "passed":
         blockers.append("semantic_" + semantic["status"])
     result["validation"]["semantic"] = semantic

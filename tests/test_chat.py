@@ -103,9 +103,16 @@ class Chat(unittest.TestCase):
         self.assertEqual(result["issues"][0]["sources"][0]["end"], 7)
         self.assertFalse(result["handoff"]["ready"])
 
+    def test_unique_quote_can_move_both_offsets(self):
+        doc = proposal("hold")
+        doc["nodes"][2]["sources"][0].update(start=3, end=10)
+        self.body(response(doc))
+        result = assess(self.order, self.producer(), self.review)
+        self.assertTrue(result["handoff"]["ready"])
+
     def test_uncertain_citations_still_block(self):
         for change in (dict(quote="按钮", start=1, end=4), dict(quote="不存在"), dict(source="visibility"),
-                       dict(start=False), dict(end=99), dict(start=3, end=10)):
+                       dict(start=False), dict(end=None)):
             with self.subTest(change=change):
                 doc = proposal("hold")
                 doc["nodes"][2]["sources"][0].update(change)

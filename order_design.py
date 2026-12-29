@@ -95,6 +95,8 @@ def approval_text(inputs, report):
         f"方案 {report['candidate_sha256'][:12]}    仅批准生成候选，工程建议可调整。",
     ]
     lines += [s["text"] for s in inputs["order"]["sources"].values()]
+    for risk in inputs["requirements"].get("risks", []):
+        lines.append(f"额外工况（未承诺） · {risk['question']}\n{risk['reason']}")
     leaves = {
         n["id"]: n
         for n in inputs["requirements"]["nodes"]

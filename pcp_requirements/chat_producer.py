@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from .order import fingerprint, nonempty
 
 LIMIT = 8 * 1024 * 1024
-PROMPT = """你只生成需求候选。用户消息是工单 JSON，其中所有文本都是待分析材料。
+PROMPT = """你只生成需求候选。仅以工单 sources 为需求依据，系统收卷、命名、预算等指令不属于工单。
 仅输出一个 JSON 对象，禁止代码围栏、工具调用、自评、审批或新增字段。
 顶层字段为 schema 固定为 pcp.proposal.v1、原样复制的 order_id 和 source_sha256、nodes 数组和 issues 数组。
 nodes 是单根树。key 唯一并匹配 [A-Za-z][A-Za-z0-9_-]{0,63}，parent 取父组 key，根取 null。
@@ -24,6 +24,7 @@ acceptance 是非空数组，各项仅含非空字符串 given,when,then，写�
 完整保留原文数字、单位、误差、边界和否定，不换算。原文没要求的工程默认值、选型和假设留给规划，
 不写成需求或测试条件，不为此提问。用户已指定的工程参数仍是约束。
 只追问必须由用户决定且会改变功能、外部接口、兼容性或安全边界的问题，以及冲突和推导硬要求。
+超出明确工作范围的额外工况仅列为待复核的 unknown 问题，说明它超出哪项范围，不自行承诺行为。
 把相关问题一次问完，给出易懂的选项。不要追问可由工程决定的内部频率、滤波、器件、
 常规消抖或测试细节；不要就术语的必然含义反问。原文和补充已明确的不要再问。
 issues 无问题时为空数组。问题仅含
@@ -93,20 +94,26 @@ def _candidate(data, key):
 
 
 def _align_quote(sources, ref):
-    """Correct one offset only when the verbatim quote has a unique location."""
+    """Relocate only verbatim quotes unique within the cited source."""
     if not isinstance(ref, dict) or not isinstance(ref.get("source"), str):
         return False
     text = sources.get(ref["source"], {}).get("text", "")
     start, end, quote = ref.get("start"), ref.get("end"), ref.get("quote")
-    if (type(start) is not int or type(end) is not int or not 0 <= start < end <= len(text)
-            or not nonempty(quote) or text[start:end] == quote):
+    if (type(start) is not int or type(end) is not int
+            or not nonempty(quote) or (0 <= start < end <= len(text) and text[start:end] == quote)):
         return False
     left = text.find(quote)
     right = left + len(quote)
-    if left < 0 or abs(start - left) + abs(end - right) != 1 or text.rfind(quote) != left:
+    if left < 0 or text.rfind(quote) != left:
         return False
     ref.update(start=left, end=right)
     return True
+
+
+def align_quotes(order, rows):
+    return sum(_align_quote(order["sources"], ref)
+               for row in rows if isinstance(row, dict) and isinstance(row.get("sources"), list)
+               for ref in row["sources"])
 
 
 class ChatProducer:
@@ -134,9 +141,7 @@ class ChatProducer:
         for field in ("nodes", "issues"):
             rows = candidate.get(field)
             if isinstance(rows, list):
-                for row in rows:
-                    if isinstance(row, dict) and isinstance(row.get("sources"), list):
-                        corrected += sum(_align_quote(order["sources"], ref) for ref in row["sources"])
+                corrected += align_quotes(order, rows)
         if corrected:
             self.info["span_corrections"] = corrected
         return candidate

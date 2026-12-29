@@ -112,6 +112,8 @@ def summary(report, draft=None):
         return "结构校验未通过，已停止。\n\n" + "\n".join(
             f"{e['at']}   {e['code']}" for e in structure["findings"])
     lines = []
+    for risk in report.get("risks", []):
+        lines.append(f"额外工况（未承诺） · {risk['question']}\n{risk['reason']}")
     if report["issues"]:
         lines.append("请在左侧补充回答，再重新提交。")
         for issue in report["issues"]:
