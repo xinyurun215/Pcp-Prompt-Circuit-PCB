@@ -175,6 +175,15 @@ class LayoutTask(RegisteredTask):
                  OBJECT, submit, "placement_review", lambda t,m:bool(available(m)) and (not findings or inspected(m)), "verified placement",
                  terminal=("candidate_submitted",)))
 
+    def budget_tools(self, tools, remaining):
+        # Reserve the required baseline inspection before the final submission.
+        if remaining == 1:
+            return [t for t in tools if t["function"]["name"] == "submit_layout"]
+        if remaining == 2:
+            inspection = [t for t in tools if t["function"]["name"] == "inspect_pcb"]
+            return inspection or tools
+        return tools
+
     def context(self, memory):
         b = self.board
         data = dict(board_mm=[b.width,b.height], origin="左下角，x向右，y向上，顶面", fixed=b.fixed,

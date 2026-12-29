@@ -1,7 +1,12 @@
+import json
+from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import Mock
 
 from pcp_execution.layout_agent import LayoutTask
 from pcp_execution.board_profile import BoardProfile
+from test_agent import response, run, restore
 
 
 class Board:
@@ -63,6 +68,57 @@ class LayoutAgentTests(unittest.TestCase):
                 self.call(name)
         with self.assertRaisesRegex(ValueError, "argument_mismatch"):
             self.call("search_layouts", plans=self.plans[:1]*2, reason="duplicate")
+
+    def test_timeout_counts_and_last_request_is_reserved_for_submission(self):
+        task = LayoutTask(Board(), {}, {})
+        send = Mock(side_effect=[
+            TimeoutError(),
+            response("search_layouts", dict(plans=self.plans, reason="compare")),
+            response("refine_layout", dict(parent="0", refs=["C2"], step_mm=1, reason="move")),
+            response("submit_layout", dict(candidate="r1", engineering="HOLD", reason="best", next_action="review")),
+        ])
+        with tempfile.TemporaryDirectory() as folder:
+            first, retry = Path(folder)/"first", Path(folder)/"retry"
+            failed = run(task, send, first, budget=4, mode="fixture")
+            self.assertEqual((failed["calls"], failed["tool_calls"]), (1, 0))
+            result = run(task, send, retry, budget=4, mode="fixture", resume=first)
+            self.assertEqual((result["calls"], result["status"]), (3, "candidate_submitted"))
+            self.assertEqual(restore(task, retry)[1], "candidate_submitted")
+        requests = [c.args[0] for c in send.call_args_list]
+        self.assertEqual([json.loads(r["messages"][1]["content"])["remaining_calls"]
+                          for r in requests], [4, 3, 2, 1])
+        self.assertEqual([t["function"]["name"] for t in requests[-1]["tools"]], ["submit_layout"])
+
+    def test_repeated_resume_cannot_spend_submission_on_another_refinement(self):
+        task = LayoutTask(Board(), {}, {})
+        send = Mock(side_effect=[
+            response("search_layouts", dict(plans=self.plans, reason="compare")),
+            TimeoutError(), TimeoutError(),
+            response("refine_layout", dict(parent="0", refs=["C2"], step_mm=1, reason="move")),
+        ])
+        with tempfile.TemporaryDirectory() as folder:
+            prior = None
+            for i in range(4):
+                out = Path(folder)/str(i)
+                result = run(task, send, out, budget=4, mode="fixture", resume=prior)
+                prior = out
+                if i == 2:
+                    self.assertEqual((result["stop_reason"], result["tool_calls"]), ("tool_not_allowed", 0))
+            self.assertEqual((result["status"], result["calls"]), ("budget_exhausted", 0))
+            self.assertEqual(send.call_count, 4)
+
+    def test_budget_keeps_required_inspection_before_submission(self):
+        send = Mock(side_effect=[
+            response("search_layouts", dict(plans=self.plans, reason="compare")),
+            response("refine_layout", dict(parent="0", refs=["C2"], step_mm=1, reason="move")),
+            response("inspect_pcb", {}),
+            response("submit_layout", self.claims),
+        ])
+        with tempfile.TemporaryDirectory() as folder:
+            result = run(self.task, send, Path(folder)/"run", budget=4, mode="fixture")
+        self.assertEqual(result["status"], "candidate_submitted")
+        self.assertEqual([[t["function"]["name"] for t in c.args[0]["tools"]]
+                          for c in send.call_args_list[-2:]], [["inspect_pcb"], ["submit_layout"]])
 
     def test_all_failed_partitions_can_retry_without_history_or_inspection(self):
         task = LayoutTask(Board(), {}, {})

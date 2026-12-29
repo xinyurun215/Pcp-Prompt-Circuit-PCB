@@ -6,6 +6,7 @@ import http.client
 import re
 from pathlib import Path
 from time import monotonic
+from pcp_planning.__main__ import read_json
 from pcp_requirements.chat_producer import ChatError, ChatProducer, strict_object
 from pcp_requirements.order import fingerprint
 from . import codex_design
@@ -95,6 +96,14 @@ def run(task, send, out, *, budget, mode, resume=None, stop=None, initial=None):
     """Each decision starts with a fresh projection. Only executor facts enter memory."""
     model = getattr(task, "model", MODEL)
     memory, finished = restore(task, resume) if resume else (list(initial or ()), None)
+    budget_tools = getattr(task, "budget_tools", None)
+    # A failed request spends layout budget without adding a tool event to replay.
+    prior_calls = len(memory)
+    if resume and budget_tools:
+        previous = read_json(Path(resume) / "summary.json")
+        prior_calls = previous.get("prior_calls", previous["reused"]) + previous["calls"]
+        if prior_calls < len(memory) or previous["scope"] != fingerprint(task.binding):
+            raise ValueError("invalid_history")
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
     store(out / "binding.json", task.binding)
@@ -116,14 +125,20 @@ def run(task, send, out, *, budget, mode, resume=None, stop=None, initial=None):
     elapsed_ms = 0
     status = finished or "budget_exhausted"
     step = reused
-    while not finished and (budget is None or step < budget):
+    while not finished and (budget is None or prior_calls + calls < budget):
         if stop is not None and stop.is_set():
             status = "user_stopped"
             break
         step += 1
         context, tools = task.project(memory)
-        if "remaining_calls" in context and budget is not None:
-            context["remaining_calls"] = budget - step + 1
+        system = getattr(task, "system", SYSTEM)
+        if budget is not None:
+            remaining = budget - prior_calls - calls
+            if "remaining_calls" in context or budget_tools:
+                context = dict(context, remaining_calls=remaining)
+            if budget_tools:
+                tools = budget_tools(tools, remaining)
+                system += f" 剩余请求含本次共 {remaining} 次，失败计入预算，最后一次留给提交。"
         if recalled:
             context = dict(context, repeated_query=recalled)
         if not tools:
@@ -136,7 +151,7 @@ def run(task, send, out, *, budget, mode, resume=None, stop=None, initial=None):
             stream=False,
             tools=tools,
             messages=[
-                dict(role="system", content=getattr(task, "system", SYSTEM)),
+                dict(role="system", content=system),
                 dict(role="user", content=encode(context).decode()),
             ],
         )
@@ -308,6 +323,8 @@ def run(task, send, out, *, budget, mode, resume=None, stop=None, initial=None):
         evidence=[e["id"] for e in memory],
         scope=fingerprint(task.binding),
     )
+    if budget_tools:
+        summary["prior_calls"] = prior_calls
     if calls and "errno" in record:
         summary["errno"] = record["errno"]
     if calls and "submission_issues" in record:
@@ -323,8 +340,6 @@ def run(task, send, out, *, budget, mode, resume=None, stop=None, initial=None):
 
 def restore(task, folder):
     """Recompute each fact against current inputs; never trust a prior model answer."""
-    from pcp_planning.__main__ import read_json
-
     task = copy(task)
     if hasattr(task, "restoring"):
         task.restoring = True
