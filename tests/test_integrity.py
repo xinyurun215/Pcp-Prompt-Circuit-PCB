@@ -48,6 +48,31 @@ class Integrity(unittest.TestCase):
         self.assertFalse(result["draft_batches"])
         self.assertTrue(result["blockers"])
 
+    def test_correct_only_reversed_roles_and_revalidate(self):
+        from order_integrity import append_patch
+        data = append_patch(self.data, self.patch)
+        data["modules"][1]["io"] = "input"
+        p = Mock()
+        p.request_json.side_effect = [dict(checked=list(self.leaves), findings=[]), data]
+        result = preview(self.r, p, lambda _: None)
+        self.assertTrue(result["draft_batches"])
+        self.assertEqual(result["io_corrections"], [dict(module="lamp", before="input", after="output")])
+        self.assertEqual(data["modules"][1]["io"], "input")
+        self.assertEqual(result["links"], data["links"])
+        self.assertEqual(p.request_json.call_count, 2)
+        data["links"].pop()
+        p.request_json.side_effect = [dict(checked=list(self.leaves), findings=[]), data, dict(modules=[])]
+        blocked = preview(self.r, p, lambda _: None)
+        self.assertIn("signal_path", str(blocked["blockers"]))
+        self.assertFalse(blocked["draft_batches"])
+        self.assertEqual(blocked["repair_error"], "no_progress")
+
+    def test_missing_reverse_link_does_not_downgrade_both(self):
+        self.data["modules"][1]["io"] = "both"
+        result = self.run_preview(self.patch)
+        self.assertNotIn("io_corrections", result)
+        self.assertIn("io_signal_mismatch", str(result["blockers"]))
+
     def test_no_replacement(self):
         self.patch["modules"].append(module("driver"))
         self.assertFalse(self.run_preview(self.patch)["draft_batches"])

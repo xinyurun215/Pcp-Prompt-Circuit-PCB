@@ -10,6 +10,13 @@ from urllib.parse import urlsplit
 from .order import fingerprint, nonempty
 
 LIMIT = 8 * 1024 * 1024
+SCOPE = """
+先确定本工单明确选用的配置、必需的外部接口、功能和安全限制，再逐项判断通用条件的适用范围。
+通用规则只约束其适用对象，不代表必须新增该对象或允许替换已选配置。未选配置保留条件性，不与已选配置并列承诺。
+仅规定接口电平不能推出必须增加该接口。保留已指定的每个接口、脚序、层数及数值条件。
+可在全部已定约束内选择的内部调度留给规划验证，不把某个实现顺序写成用户前提。
+若明确要求互相冲突，或不同解释会改变外部可见行为、接口、兼容性或安全边界，必须保留阻塞。"""
+
 PROMPT = """你只生成需求候选。仅以工单 sources 为需求依据，系统收卷、命名、预算等指令不属于工单。
 仅输出一个 JSON 对象，禁止代码围栏、工具调用、自评、审批或新增字段。
 顶层字段为 schema 固定为 pcp.proposal.v1、原样复制的 order_id 和 source_sha256、nodes 数组和 issues 数组。
@@ -33,7 +40,7 @@ question,affects（相关叶子 key 数组）,sources。推导问题关联相应
 goal 与所有补充材料同等有效。用户在补充中直接说明的行为、状态和例外都标 explicit。
 一句话中已明确的内容与额外推导必须拆开。输出前检查每个 inferred 且 hard 的叶子：
 必须有 kind=question 且 classification=inferred 的问题通过 affects 引用其 key，不能用 unknown 代替。
-冲突仅含 key,kind=conflict,explanation,affects，关联至少两个冲突叶子。"""
+冲突仅含 key,kind=conflict,explanation,affects，关联至少两个冲突叶子。""" + SCOPE
 
 
 class ChatError(Exception):

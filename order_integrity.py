@@ -86,7 +86,7 @@ decisions 四个数组，元素格式同上，只给新增项，不重发已有�
 若原硬件本就承担平台职责但漏填 platform，可用 platforms 数组追加声明，每项仅含 module、platform，
 仅可为确实提供 runtime 的硬件补充缺失的职责，不得覆盖已有声明。
 如原模块确实必须等待新增模块的设计产物，额外给 prerequisites 数组，每项仅含 consumer（原模块 id）、
-module（新增模块 id）、basis（具体依据）。无需等待则省略。不能确认则返回 {}，不虚构。"""
+module（新增模块 id）、basis（具体依据）。无需等待则省略。不能确认则返回 {"modules":[]}，不虚构。"""
 
 
 def append_patch(original, patch):

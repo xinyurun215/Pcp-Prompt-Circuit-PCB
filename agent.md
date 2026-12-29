@@ -41,6 +41,8 @@ P2 通过版为 `PCP-Lamp-P2-DeepSeek-B4`，由用户批准的 DeepSeek 第二�
 
 ### 仍待验证的通用能力
 
+- [ ] **第二轮需求复核与模块规划 · 待实跑。** `f2b7ca2` 的 [PCP 组复测](evidence/p6/round2-deepseek-pcp-f2b7ca2/finished.json) 四题停在需求复核，一题停在模块规划。基于该提交的工作区修订通过 [161 项测试](evidence/p6/round2-review-flow/tests.txt)。[离线回放](evidence/p6/round2-review-flow/report.html) · [截图](evidence/p6/round2-review-flow/overview.png) · [逐题记录](evidence/p6/round2-review-flow/verified.json)。第 05 题仅用存档答复，自动校正两处方向后正式规划仅剩审批。第 01、03 题用模拟复核验证引文及配置疑点处理，第 02、04 题用模拟无效补丁验证分类和停止。未重新调用模型，未放行。
+
 - [ ] **第二轮盲测 · 需求处理五项修订待模型复测。** 2026-12-29，基线 `0b0d06e` 加工作区改动。[离线复验](evidence/p6/round2-requirements/report.html) · [截图](evidence/p6/round2-requirements/overview.png) · [逐稿结果](evidence/p6/round2-requirements/verified.json) · [153 项测试](evidence/p6/round2-requirements/tests.txt)。五题 8 份原稿回放，原先阻塞的 7 处引文全部定位，第 03 题沿用历史响应，需求报告不变。第 02 题风险分类和第 05 题局部修订使用模拟响应，未重新调用模型或写工程。原成绩不变。后续复测使用[隔离收卷入口](evidence/p6/round2-requirements/exam.py)，原始试卷和脚本保留。
 
 - [x] **P6 后 01、02　保护焊盘出口与已连通网络（两道四层板题）。** [出口保护](evidence/p6/pad-exits-01/report.md)与[局部重布](evidence/p6/local-repair-02/report.md)已分别提交 `7397038`、`3f5b170`。六份布局共 300/300 网连通。

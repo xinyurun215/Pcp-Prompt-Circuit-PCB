@@ -81,7 +81,8 @@ class Correction(unittest.TestCase):
 
     def test_reserve_module_review_and_final_submission(self):
         self.doc["nodes"][2]["statement"] += "20ms"
-        report, _ = self.assess(remaining=lambda: 3)
+        report, result = self.assess(remaining=lambda: 3)
+        self.assertEqual(result["repair_stop"], "budget_reserved")
         self.assertFalse(report["handoff"]["ready"])
         self.chat.request_json.assert_not_called()
 
@@ -90,10 +91,62 @@ class Correction(unittest.TestCase):
         row["statement"] += "20ms"
         for rows in ([self.good, self.doc["nodes"][3]], [self.good, self.good],
                      [dict(self.good, priority="preference")], [row]):
-            report, result = self.assess(dict(rows=rows))
+            report, result = self.assess(dict(rows=rows), dict(rows=rows))
             self.assertFalse(report["handoff"]["ready"])
+            self.assertEqual(len(result["requirement_repairs"]), 2)
             self.assertIn(result["requirement_repairs"][0]["error"], ("invalid_requirement_patch", "no_progress"))
             self.assertNotIn("annotation", result)
+
+    def test_position_is_owned_by_validator_and_semantics_still_checked(self):
+        disputed = dict(checked=self.review["checked"], findings=["[press_on] 引文位置错误，end=6"])
+        answer = dict(source="goal", quote="按住按钮时灯亮", reason="引文与要求的行为相符")
+        reviewed = deepcopy(self.review)
+        for row in reviewed["expected_leaves"].values():
+            for src in row["sources"]:
+                del src["start"], src["end"]
+        report, result = self.assess(disputed, dict(reviewed, resolutions=[answer]))
+        self.assertTrue(report["handoff"]["ready"])
+        self.assertNotIn("requirement_repairs", result)
+        self.assertEqual(result["annotation"]["expected_leaves"], self.review["expected_leaves"])
+        for call in self.chat.request_json.call_args_list:
+            for row in call.args[1]["requirements"]:
+                self.assertEqual(set(row["sources"][0]), {"source", "quote"})
+        reviewed["expected_leaves"]["press_on"]["sources"][0]["quote"] = "松开按钮时灯灭"
+        report, result = self.assess(reviewed)
+        self.assertFalse(report["handoff"]["ready"])
+
+    def test_mixed_findings_only_send_keyed_row_and_keep_unresolved_question(self):
+        self.doc["nodes"][2]["statement"] = "按下时灯灭"
+        problem = "需要确认外接接口的安全边界"
+        mixed = dict(checked=self.review["checked"], findings=[problem, "[press_on] 结果颠倒"])
+        report, result = self.assess(mixed, dict(rows=[self.good]), self.review)
+        self.assertFalse(report["handoff"]["ready"])
+        self.assertEqual(result["findings"], [problem])
+        requests = [c.args[1] for c in self.chat.request_json.call_args_list]
+        self.assertEqual(requests[1]["errors"], ["[press_on] 结果颠倒"])
+        self.assertEqual(requests[2]["pending"], [problem])
+        self.assertEqual(len(requests[2]["requirements"]), 3)
+
+    def test_shared_conditions_need_evidence_to_clear(self):
+        issue = dict(checked=self.review["checked"], findings=["另一种配置的规则是否适用？"])
+        answer = dict(source="goal", quote="没有这段话", reason="本工单已指定按键行为")
+        report, _ = self.assess(issue, dict(self.review, resolutions=[answer]))
+        self.assertFalse(report["handoff"]["ready"])
+        answer["quote"] = "按住按钮时灯亮"
+        report, result = self.assess(issue, dict(self.review, resolutions=[answer]))
+        self.assertTrue(report["handoff"]["ready"])
+        self.assertEqual(result["resolutions"], [answer])
+
+    def test_one_no_op_can_recover_but_never_borrow_reserved_calls(self):
+        row = self.doc["nodes"][2]
+        row["statement"] += "20ms"
+        report, result = self.assess(dict(rows=[row]), dict(rows=[self.good]), self.review)
+        self.assertTrue(report["handoff"]["ready"])
+        self.assertEqual(result["requirement_repairs"][1]["previous_error"], "no_progress")
+        self.chat.reset_mock()
+        report, _ = self.assess(dict(rows=[row]), remaining=lambda: 4-self.chat.request_json.call_count)
+        self.assertFalse(report["handoff"]["ready"])
+        self.assertEqual(self.chat.request_json.call_count, 1)
 
     def test_semantic_finding_requires_fresh_review(self):
         self.doc["nodes"][2]["acceptance"][0]["then"] = "按下时熄灭"
@@ -101,6 +154,21 @@ class Correction(unittest.TestCase):
         report, result = self.assess(bad, dict(rows=[self.good]), dict(checked=[], findings=[]))
         self.assertFalse(report["handoff"]["ready"])
         self.assertEqual(result["error"], "incomplete_review")
+
+    def test_new_requirement_error_on_same_key_can_be_repaired(self):
+        self.doc["nodes"][2]["statement"] += "不超过 20ms"
+        partial = dict(self.good, statement="按下时熄灭")
+        bad = dict(checked=self.review["checked"], findings=["[press_on] 结果颠倒"])
+        report, result = self.assess(dict(rows=[partial]), bad, dict(rows=[self.good]), self.review)
+        self.assertTrue(report["handoff"]["ready"])
+        self.assertEqual(len(result["requirement_repairs"]), 2)
+
+    def test_unresolved_review_cannot_spend_final_two_calls(self):
+        bad = dict(checked=self.review["checked"], findings=["需明确外部接口"])
+        report, result = self.assess(bad, remaining=lambda: 2)
+        self.assertFalse(report["handoff"]["ready"])
+        self.assertEqual(result["repair_stop"], "budget_reserved")
+        self.assertEqual(self.chat.request_json.call_count, 1)
 
     def test_structure_error_and_patch_are_revalidated(self):
         self.doc["nodes"][2]["sources"][0]["quote"] = "不存在"

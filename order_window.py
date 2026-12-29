@@ -68,7 +68,15 @@ def plan_text(draft):
                   "plan_candidate_shape":"模块、工程建议或连接记录不完整。","incomplete_review":"复核未覆盖全部需求。"}
         return [stage + "未完成。",labels.get(draft["error"],draft["error"])]
     if draft.get("findings"):
-        return ["需补充或修正，暂不排序。"] + ["• " + f for f in draft["findings"]]
+        stop = draft.get("repair_stop")
+        reasons = {"budget_reserved":"剩余额度已留给复核、规划和提交。",
+                   "repeated_findings":"同一组条目连续修订后仍有问题。",
+                   "no_progress":"连续修订未产生新版本。"}
+        lines = ["需补充或修正，暂不排序。"]
+        if stop:
+            lines.append(reasons.get(stop, "局部修订停止 · " + stop))
+        findings = draft["findings"] + draft.get("pending_review", [])
+        return lines + ["• " + f for f in dict.fromkeys(findings)]
     if draft.get("blockers"):
         labels = {"undeclared_host":"硬件未声明平台职责","missing_runtime":"未声明固件运行平台","missing_power":"供电路径缺失或成环",
                   "signal_path":"缺少平台与外设接线","unknown_resource":"资源端点无效",
@@ -90,6 +98,8 @@ def plan_text(draft):
              "批次仅按开发前置关系排列，同批可并行规划。"]
     if "initial_blockers" in draft:
         lines.append(f"已局部补全并复查，初次发现 {len(draft['initial_blockers'])} 项缺口。")
+    for fix in draft.get("io_corrections", []):
+        lines.append(f"已按信号连接校正 {fix['module']} 的方向 · {fix['before']} → {fix['after']}")
     if "resources" not in draft:
         lines.append("历史草案未检查工程资源，重新提交后可检查。")
     for i,batch in enumerate(batches,1):
@@ -118,6 +128,8 @@ def summary(report, draft=None):
         lines.append("请在左侧补充回答，再重新提交。")
         for issue in report["issues"]:
             lines.append("• " + (issue.get("question") or issue["explanation"]))
+        if draft and draft.get("findings"):
+            lines.extend(plan_text(draft))
         lines.append("")
     else:
         if report["handoff"]["ready"]:
