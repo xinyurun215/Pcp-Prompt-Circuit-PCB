@@ -12,6 +12,69 @@ from pcp_requirements.order import fingerprint
 
 
 class LampRoutingTests(unittest.TestCase):
+    def test_local_repair_preserves_clock_and_unrelated_copper(self):
+        from copy import deepcopy
+        from pcp_execution.routing import _route
+        pads = {}
+        points = {"first":[(1,5.55),(9,5.55)],"block":[(1,4.45),(9,4.45)],
+                  "data":[(5,5),(5,8)],"spare":[(1,2),(9,2)]}
+        for n, ends in points.items():
+            for i,(x,y) in enumerate(ends):
+                pads[n+str(i)] = dict(net=n,x=x,y=y,through=False,bounds=(x-.15,y-.15,x+.15,y+.15))
+        task = RoutingTask(pads,[],{},BoardProfile([10,10],None))
+        order = list(points)
+        nets = {n:dict(width_mm=.2,role="signal") for n in order}
+        nets["first"]["role"] = "clock"
+        strategy = dict(order=order,nets=nets,via_cost_mm=4,reason="test")
+        old = _route(pads,[],strategy,task.profile)
+        self.assertEqual(old["failed"],["data1"])
+        baseline = deepcopy(old)
+        args = dict(order=order[::-1],reorder=["first","spare","block"],via_cost_mm=4,reason="test")
+        history = [dict(result=dict(strategy=strategy,route=old,score=[1]))]
+        result,_ = task.execute("rip_up",args,history)
+        self.assertEqual(result["route"]["failed"],[])
+        self.assertEqual(old,baseline)
+        self.assertEqual(result["parent_route_sha256"],fingerprint(old))
+        self.assertEqual(result["attempts"][-1]["repaired"],["data"])
+        self.assertEqual(result["attempts"][-1]["new_open"],[])
+        self.assertEqual(result["attempts"][-1]["remaining"],[])
+        self.assertEqual(set(result["attempts"][-1]["order"]),{"data","block"})
+        self.assertEqual(result["route"]["repair"],args)
+        self.assertEqual(task.execute("submit_route",dict(selected=1,analysis="ok"),
+                                      history+[dict(result=result)])[1],"candidate_submitted")
+        unchanged,_ = task.execute("rip_up",args,[dict(result=result)])
+        self.assertEqual(unchanged["route"],result["route"])
+        self.assertEqual(unchanged["attempts"],[])
+        for n in ("first","spare"):
+            self.assertEqual([l for l in old["lines"] if l[0]==n],
+                             [l for l in result["route"]["lines"] if l[0]==n])
+        nets["block"]["role"] = "锁存"
+        blocked,_ = task.execute("rip_up",args,history)
+        self.assertEqual(blocked["route"],old)
+        self.assertEqual(blocked["attempts"][-1]["remaining"],["data"])
+        self.assertEqual(task.context(history+[dict(result=blocked)])["trials"][1]["attempts"],
+                         blocked["attempts"])
+
+    def test_local_repair_rejects_a_better_count_with_a_new_open_net(self):
+        from unittest.mock import patch
+        pads = {n+str(i):dict(net=n,x=2+i,y=4,through=False,bounds=(1.9+i,3.9,2.1+i,4.1))
+                for n in ["A","B"] for i in range(3)}
+        task = RoutingTask(pads,[],{},BoardProfile([10,10],None))
+        order = ["A","B"]
+        strategy = dict(order=order,nets={n:dict(role="data",width_mm=.2) for n in order},
+                        reason="test",via_cost_mm=4)
+        old = dict(lines=[],vias=[],failed=["A1","A2"],metrics={})
+        history = [dict(result=dict(strategy=strategy,route=old))]
+        args = dict(order=order,reorder=order,via_cost_mm=4,reason="test")
+        with patch("pcp_execution.routing_agent.blockers",return_value=({"B"},True)), \
+             patch("pcp_execution.routing_agent._route",return_value=dict(old,failed=["B1"])):
+            result,_ = task.execute("rip_up",args,history)
+        self.assertEqual(result["route"],old)
+        self.assertEqual(result["attempts"][0]["new_open"],["B"])
+        self.assertFalse(result["attempts"][0]["accepted"])
+        self.assertEqual(result["changes"],dict(repaired=[],new_open=[],remaining=["A"]))
+        self.assertEqual(submit(task,dict(selected=0),[dict(result=result)]*2)[1],"HOLD")
+
     def test_early_escape_preserves_a_pad_between_two_crossing_tracks(self):
         from pcp_execution.routing import route as route_board
         pads = {}

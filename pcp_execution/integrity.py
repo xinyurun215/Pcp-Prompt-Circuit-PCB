@@ -311,6 +311,8 @@ def run(qualified, schematic, rules, sources, placement, routing, parameters, pl
     args = read_json(routing/"write/args.json")
     source = placement/read_json(placement/"reopen/project.json")["name"]/"pcb/PCB1.epcb2"
     trial,_ = task.execute("route_board",route["strategy"],[])
+    if "repair" in route:
+        trial,_ = task.execute("rip_up",route["repair"],[dict(result=trial)])
     regenerated = dict(trial["route"],binding=task.binding,strategy=trial["strategy"],plane=task.profile.plane,
                        size_mm=task.profile.size_mm,pour_inset_mm=task.profile.pour_inset_mm)
     _,expected = routing_call(read_json(routing/"write/approval.json"),source.read_bytes(),route,regenerated,

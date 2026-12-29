@@ -364,7 +364,7 @@ def route(pads, holes, strategy, profile, *, fixed=None, roots=None):
     return best
 
 
-def _route(pads, holes, strategy, profile, *, fixed=None, roots=None, protect=(), widen=()):
+def _route(pads, holes, strategy, profile, *, fixed=None, roots=None, protect=(), widen=(), repair=None):
     """Prewired outer-layer escapes are obstacles, but allow new vias and plane connections."""
     profile.validate_nets({k:p["net"] for k,p in pads.items()})
     prewired = usb_escape(pads,profile,holes) if profile.usb_channels else []
@@ -379,7 +379,7 @@ def _route(pads, holes, strategy, profile, *, fixed=None, roots=None, protect=()
         require(all(0 <= p[k] <= size for k,size in zip(("x","y"),profile.size_mm)), "pad outside board")
         nets[p["net"]][pin] = (0, round(p["x"]*20), round(p["y"]*20))
     order = strategy["order"]
-    if prewired:
+    if prewired and repair is None:
         locked = {line[0] for line in prewired}
         require(all(order.count(n) == 1 and strategy["nets"][n]["width_mm"] == .3 for n in locked),
                 "missing USB strategy or wrong width")
@@ -393,13 +393,24 @@ def _route(pads, holes, strategy, profile, *, fixed=None, roots=None, protect=()
                 {l[0] for l in fixed["lines"]} - set(order)
                 and vias == fixed["vias"] and profile.plane not in order,
                 "incomplete fixed copper")
-    retained = {l[0] for l in lines}
+    escapes = {}
+    if repair is not None:
+        # Only the conflict nets are released. Keep unrelated failures, drills and branch records.
+        base, bounds, reserve = repair
+        require(fixed is None and order and set(order) <= set(active)
+                and not set(order).intersection(l[0] for l in prewired), "invalid repair scope")
+        lines = [l for l in base["lines"] if l[0] not in order]
+        vias = [v for v in base["vias"] if v[0] not in order]
+        log = [b for b in base["branches"] if b["net"] not in order]
+        failed = [k for k in base["failed"] if pads[k]["net"] not in order]
+        escapes = {k:v for k,v in base.get("escapes",{}).items() if pads[k]["net"] not in order}
+        widen = sorted(set(base.get("widened",())) - set(order))
+    retained = set(active) - set(order) if repair is not None else {l[0] for l in lines}
     if fixed is not None and profile.plane in active and all(
             pads[p]["through"] for p in nets[profile.plane]):
         retained.add(profile.plane)
     require(sorted(order + list(retained)) == sorted(active),
             "incomplete fixed copper" if fixed is not None else "incomplete net order")
-    escapes = {}
     for pin in protect:
         net = pads[pin]["net"]
         width = strategy["nets"][net]["width_mm"]
@@ -422,11 +433,18 @@ def _route(pads, holes, strategy, profile, *, fixed=None, roots=None, protect=()
         require(width in profile.widths(net), "invalid net width")
         ground = net == profile.plane
         remaining = nets[net].copy()
+        # Once escaped nets are connected their extra planning corridors can be reused.
+        # The physical copper, drill and clearance masks always include every retained via.
         blocked, drill = obstacles(pads,holes,lines,vias,net,width,profile,
-                                   prewired=prewired,escape_count=len(escapes),widen=widen)
+                                   prewired=prewired,escape_count=len(escapes) if repair is None or reserve else 0,
+                                   widen=widen)
         if fixed is not None:
             # Local trials preserve the accepted ground plane and all drilled holes.
             drill[:] = True
+        if repair is not None:
+            x,y,u,v = bounds
+            blocked[:,:x,:] = blocked[:,u+1:,:] = True
+            blocked[:,:,:y] = blocked[:,:,v+1:] = True
         for pin, node in remaining.items():
             if blocked[node]:
                 _, x, y = node
@@ -478,7 +496,7 @@ def _route(pads, holes, strategy, profile, *, fixed=None, roots=None, protect=()
                     vias.append([net, x/20, y/20, *profile.via_mm])
                     mark(drill, Point(x/20, y/20), profile.via_mm[1]+.08)
     metrics = {}
-    for net in (active if fixed is not None or prewired else order):
+    for net in (active if fixed is not None or repair is not None or prewired else order):
         traces = [l for l in lines if l[0] == net]
         metrics[net] = dict(mm=round(sum(dist(l[2:4], l[4:6]) for l in traces), 4),
                             bottom_mm=round(sum(dist(l[2:4], l[4:6]) for l in traces if l[1] == 2), 4),
