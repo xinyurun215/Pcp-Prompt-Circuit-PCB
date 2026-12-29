@@ -1,6 +1,7 @@
 """Generate one unreviewed circuit candidate from an approved desktop plan."""
 
 import argparse
+from copy import deepcopy
 import json
 from pathlib import Path
 
@@ -226,6 +227,15 @@ def reference_issues(design, events, requirements):
 
 def submission_tool(order_id, modules):
     def checked_submit(task, design, memory):
+        # Resolve only typed references. The original response stays in the trace.
+        aliases = task.requirement_aliases()
+        for key in ("states", "bench"):
+            for i, row in enumerate(design[key]):
+                ids = [aliases.get(r, r) for r in row["requirement_ids"]]
+                if len(ids) != len(set(ids)):
+                    task.submission_issues = [f"{key}.{i}.requirement_ids"]
+                    raise ValueError("incomplete_submission")
+                row["requirement_ids"] = ids
         task.submission_issues = reference_issues(
             design, memory, [r["id"] for r in task.contract["requirements"]]
         )
@@ -292,6 +302,30 @@ class DesignTask(RegisteredTask):
             batches=report["batches"],
         )
 
+    def requirement_aliases(self):
+        # Revisions quote a parent with full IDs. Keep that vocabulary intact.
+        if "parent" in self.contract or "revision" in self.contract:
+            return {}
+        return {f"Q{i}": r["id"] for i, r in enumerate(self.contract["requirements"], 1)}
+
+    def project(self, memory):
+        context, tools = super().project(memory)
+        short = {rid: code for code, rid in self.requirement_aliases().items()}
+        if not short:
+            return context, tools
+        context["requirements"] = [dict(r, id=short[r["id"]]) for r in context["requirements"]]
+        context["modules"] = [dict(m, requirement_ids=[short[r] for r in m["requirement_ids"]])
+                              for m in context["modules"]]
+        for tool in tools:
+            fn = tool["function"]
+            if fn["name"] == "submit_design":
+                fn["description"] += "提交前核对 states 和 bench 各自覆盖全部需求短编号，每行不重复，允许跨行复用。"
+                params = fn["parameters"] = deepcopy(fn["parameters"])
+                for key in ("states", "bench"):
+                    fields = params["properties"][key]["items"]["properties"]
+                    fields["requirement_ids"] = dict(fields["requirement_ids"], items=dict(enum=list(short.values())))
+        return context, tools
+
     def check_current(self):
         try:
             _, _, binding = load_plan(self.folder)
@@ -357,8 +391,13 @@ class DesignTask(RegisteredTask):
         if library["stage"] not in ("search", "detail") or previous.get("library", previous) == library:
             raise ValueError("eda_session_failed")
 
-    def save_submission(self, out, raw):
+    def save_submission(self, out, raw, design):
         self.check_current()
+        if json.loads(raw) != design:
+            with (out / "submission.raw.json").open("xb") as f:
+                f.write(raw.encode())
+            store(out / "design.json", design)
+            return
         with (out / "design.json").open("xb") as f:
             f.write(raw.encode())
 

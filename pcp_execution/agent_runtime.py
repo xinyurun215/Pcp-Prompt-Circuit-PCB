@@ -235,7 +235,7 @@ def run(task, send, out, *, budget, mode, resume=None, stop=None, initial=None):
                 task.check_result(value, memory)
             if finished == "candidate_submitted" and hasattr(task, "save_submission"):
                 call = reply["choices"][0]["message"]["tool_calls"][index]
-                task.save_submission(out, call["function"]["arguments"])
+                task.save_submission(out, call["function"]["arguments"], args)
             memory.append(event)
             if hasattr(task, "snapshot"):
                 store(

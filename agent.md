@@ -44,7 +44,7 @@ P2 通过版为 `PCP-Lamp-P2-DeepSeek-B4`，由用户批准的 DeepSeek 第二�
 - [x] **P6 后 01、02　保护焊盘出口与已连通网络（两道四层板题）。** [出口保护](evidence/p6/pad-exits-01/report.md)与[局部重布](evidence/p6/local-repair-02/report.md)已分别提交 `7397038`、`3f5b170`。六份布局共 300/300 网连通。
 - [x] **P6 后 03　Astra 布局与布线交叉对照（离线几何）。** 2026-12-29 固定原策略，旧版 `6000798` 在 Astra、PCP 原布局上分别通过 1/2、0/2，新版 `3f5b170` 均为 2/2。Astra 两份原终稿独立复核通过，线孔未改。换成 PCP 布局让 Astra 自主布线，原样通过 0/2，局修后 1/2。数字板仅重布 OUT03，模拟板两次自查请求均因额度不足失败，首稿局修后仍有短接。首轮成绩不变。见[报告与修改量](evidence/p6/astra-cross-03/report.md)、[对照图](evidence/p6/astra-cross-03/comparison.png)和[用量](evidence/p6/astra-cross-03/usage.json)。未写工程，完整几何交接仅作试验。
 - [x] **P6 后 04　Sol 布局预算（宿主离线回放）。** 2026-12-29，基线 `fca6dbd` 加本次改动。恢复时沿用原 4 次总预算，首次重连失败计 1 次，剩余提示依次为 4、3、2、1。两题均复用前三次原始响应，第 4 次只开放提交，由测试程序提交当时最低成本候选 0。数字板 47 件、模拟板 48 件均通过布局复核，工程待核。未重新调用 Sol，原盲测和额外补交成绩不变。见[回放与补测对照](evidence/p6/sol-budget-04/report.md)、[截图](evidence/p6/sol-budget-04/overview.png)和[60 项测试](evidence/p6/sol-budget-04/tests.txt)。
-- [ ] **P6 后 05　降低简单工单开销。** 提交前核对需求编号、重复和覆盖情况。保留电路复算和需求覆盖检查，对比首稿正确率、补交次数、耗时、费用和人工干预。
+- [x] **P6 后 05　降低简单工单开销（双路采样单题）。** 2026-12-29，基线 `fca6dbd` 加工作区改动。沿用批准计划 `b7ca007263cb` 和冻结器件库，DeepSeek Flash 实跑设计阶段，候选 `21133384f615` 首次提交即接收。设计请求 8→4 次，补交 2→0 次，工况和测试计划各覆盖 12/12，6 件 14 脚连线及两路独立复算与原稿一致。原规划 5 次未重跑，整板仍待核。见[对照报告](evidence/p6/submission-05/report.md)、[截图](evidence/p6/submission-05/overview.png)、[逐次用量](evidence/p6/submission-05/usage.json)、[历史退回复验](evidence/p6/submission-05/historical.json)和[101 项测试](evidence/p6/submission-05/tests.txt)。
 - [ ] **多层寻路扩展与六层板工程验证。** P5 四层工程仅验证外层走线与两个内层地平面，内层信号布线和六层原生工程仍待验证。
 
 - [ ] **自主生成板级约束。** 已接入[模型提取与离线复核](docs/execution.md#模型提取与离线复核)，四层样板已回放。F030 [修订稿复审](evidence/p5/controller-electrical-20261227/report.md)已补齐模拟电源去耦。压力工况的压差和散热、偏压下的有效容量、稳压稳定性仍待核。未完成陌生工单整板回放和实际回流核对。

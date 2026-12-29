@@ -247,6 +247,47 @@ class DesignTests(unittest.TestCase):
             self.assertTrue((self.out / "02/response.json").is_file())
             self.assertFalse((self.out / "design.json").exists())
 
+    def test_short_requirement_ids_round_trip_without_changing_the_answer(self):
+        from pcp_execution.revision import read_candidate
+
+        board = deepcopy(BOARD)
+        inputs, plan, _ = load_plan(self.folder)
+        reqs = [n["id"] for n in inputs["requirements"]["nodes"] if n["kind"] == "requirement"]
+        short = {rid: f"Q{i}" for i, rid in enumerate(reqs, 1)}
+        for row in board["states"] + board["bench"]:
+            row["requirement_ids"] = [short[r] for r in row["requirement_ids"]]
+        board["bench"].append(dict(board["bench"][0], requirement_ids=["Q1"], method="repeat"))
+        answer = response("submit_design", board)
+        result = self.play([LOOKUP, answer])
+        self.assertEqual(result["status"], "candidate_submitted")
+        request = self.send.call_args.args[0]
+        context = json.loads(request["messages"][1]["content"])
+        self.assertEqual([r["id"] for r in context["requirements"]], list(short.values()))
+        self.assertEqual(context["modules"][0]["requirement_ids"],
+                         [short[r] for r in plan["modules"][0]["requirement_ids"]])
+        submit = next(t["function"] for t in request["tools"] if t["function"]["name"] == "submit_design")
+        for key in ("states", "bench"):
+            field = submit["parameters"]["properties"][key]["items"]["properties"]["requirement_ids"]
+            self.assertEqual(field["items"]["enum"], list(short.values()))
+            self.assertTrue(field["uniqueItems"])
+        self.assertEqual(read_json(self.out / "02/response.json"), answer)
+        self.assertEqual(read_json(self.out / "submission.raw.json"), board)
+        expected = deepcopy(BOARD)
+        expected["bench"].append(dict(BOARD["bench"][0], requirement_ids=reqs[:1], method="repeat"))
+        data, _, _ = read_candidate(self.folder, self.out)
+        self.assertEqual(json.loads(data), expected)
+
+    def test_bad_short_references_are_never_guessed_or_deduplicated(self):
+        for i, ids in enumerate((["Q1", "Q2"], ["Q1", "Q2", "Q3", "Q4"],
+                                 ["Q1", "Q2", "Q3", "Q2"], ["Q1", "Q2", "Q3", REQS[0]])):
+            with self.subTest(ids=ids):
+                self.out = self.root / str(i)
+                board = deepcopy(BOARD)
+                board["bench"][0]["requirement_ids"] = ids
+                result = self.play([LOOKUP, response("submit_design", board)])
+                self.assertEqual(result["stop_reason"], "incomplete_submission")
+                self.assertFalse((self.out / "design.json").exists())
+
     def test_review_packet_requires_each_field_and_bound_references(self):
         for i, (field, mutate) in enumerate([
             ("parts.0.sources", lambda d: d["parts"][0].pop("sources")),
