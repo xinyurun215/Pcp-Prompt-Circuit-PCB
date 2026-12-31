@@ -242,7 +242,7 @@ class DesignTests(unittest.TestCase):
                 for a in p["pins"]:
                     a["net"] += "X"
             self.out = self.root / str(index)
-            result = self.play([LOOKUP, response("submit_design", d)])
+            result = self.play([LOOKUP, response("submit_design", d)], budget=2)
             self.assertEqual(result["status"], "blocked", case)
             self.assertTrue((self.out / "02/response.json").is_file())
             self.assertFalse((self.out / "design.json").exists())
@@ -284,7 +284,7 @@ class DesignTests(unittest.TestCase):
                 self.out = self.root / str(i)
                 board = deepcopy(BOARD)
                 board["bench"][0]["requirement_ids"] = ids
-                result = self.play([LOOKUP, response("submit_design", board)])
+                result = self.play([LOOKUP, response("submit_design", board)], budget=2)
                 self.assertEqual(result["stop_reason"], "incomplete_submission")
                 self.assertFalse((self.out / "design.json").exists())
 
@@ -312,7 +312,7 @@ class DesignTests(unittest.TestCase):
                 self.out = self.root / str(i)
                 d = deepcopy(BOARD)
                 mutate(d)
-                result = self.play([LOOKUP, response("submit_design", d)])
+                result = self.play([LOOKUP, response("submit_design", d)], budget=2)
                 self.assertEqual(result["stop_reason"], "incomplete_submission")
                 self.assertIn(field, result["submission_issues"])
                 self.assertTrue((self.out / "02/response.json").exists())

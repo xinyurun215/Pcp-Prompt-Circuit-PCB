@@ -45,6 +45,24 @@ class PreviewTests(unittest.TestCase):
         self.c["dependencies"][0]["status"]="unresolved"
         self.assertFalse(self.check()["draft_batches"])
 
+    def test_pending_artifact_orders_work_without_claiming_verification(self):
+        edge = self.c["dependencies"][0]
+        edge.update(status="unresolved", basis="需要前置模块提供器件保证值；误差界尚未提供。")
+        self.decisions.append(dict(module="a", kind="assumption", choice="误差界尚未提供，待设计核算。",
+                                   reason="独立核实后再验收"))
+        draft = self.check()
+        self.assertEqual(draft["draft_batches"], [["a","b"], ["c"]])
+        self.assertEqual(edge["status"], "unresolved")
+        carried = draft["modules"][0]["dependencies"][0]
+        self.assertEqual(carried["status"], "deferred")
+        self.assertEqual(carried["assumptions"], self.decisions)
+
+    def test_producer_cannot_assign_its_own_deferred_status(self):
+        self.c["dependencies"][0].update(status="deferred", basis="需要提供误差界；尚未提供。",
+                                         assumptions=[dict(module="a", kind="assumption",
+                                                           choice="误差界尚未提供", reason="待设计核算")])
+        self.assertFalse(self.check()["draft_batches"])
+
     def test_missing(self):
         self.c["requirements"]=["press_on"]
         self.assertEqual(self.check()["blockers"][0]["code"],"uncovered_requirement")

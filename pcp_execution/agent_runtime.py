@@ -121,6 +121,7 @@ def run(task, send, out, *, budget, mode, resume=None, stop=None, initial=None):
     recalled = getattr(task, "previous_query", None)
     feedback = {}
     retries = 0
+    rejected = set()
     trace = []
     responses = 0
     totals = {}
@@ -307,10 +308,14 @@ def run(task, send, out, *, budget, mode, resume=None, stop=None, initial=None):
                 record["not_executed"] = [dict(index=i, reason="invalid_batch") for i in range(record["proposed"])]
             if record["error"] == "incomplete_submission":
                 record["submission_issues"] = task.submission_issues
-                if record.get("tool") == "submit_design" and any(
-                    issue.startswith("circuit.") for issue in task.submission_issues
-                ):
-                    feedback = dict(submission_issues=task.submission_issues)
+                if record.get("tool") == "submit_design" and hasattr(task, "submission_feedback"):
+                    # The handler may already have expanded short requirement IDs.
+                    # Return the actual draft, without recording the failed call as evidence.
+                    signature = (key, len(memory), tuple(task.submission_issues))
+                    if signature not in rejected:
+                        rejected.add(signature)
+                        raw_args = reply["choices"][0]["message"]["tool_calls"][index]["function"]["arguments"]
+                        feedback = task.submission_feedback(json.loads(raw_args))
             if record["error"] == "argument_mismatch" and record["attempts"] and hasattr(task, "argument_feedback"):
                 message = task.argument_feedback(name, args)
                 if message:

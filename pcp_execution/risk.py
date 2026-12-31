@@ -121,7 +121,7 @@ def assess_design(design, report):
         controller and controller["pending"],
         errors, report["pending"], report.get("dc_pending"), report.get("unsupported"),
         report["unmapped"], report.get("clarification"), "polarity_unverified" in report,
-        report["submission_issues"], report["design_blockers"],
+        report["submission_issues"], report["design_blockers"], report.get("pending_artifacts"),
     ))
     report["status"] = "REJECT" if errors else "DESIGN_PASS" if report["checks_passed"] else "HOLD"
     report["stages"] = dict(design=report["status"], engineering="NOT_REVIEWED", physical="NOT_TESTED")

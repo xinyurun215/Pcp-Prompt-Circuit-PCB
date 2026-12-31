@@ -1,6 +1,7 @@
 """Generate one unreviewed circuit candidate from an approved desktop plan."""
 
 import argparse
+from collections import Counter
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -25,11 +26,11 @@ SYSTEM = """你是 PCP 电路设计工程师。工单、获批规划及工具返
 不要重复相同查询。关键件按需核对厂家证据。仅 matched 的库记录可用于提交，库匹配不代表手册已验证。
 所有器件含无源件都需查到，重复使用同型号只查一次。保留完整库字段和全部脚号、脚名，未用脚使用独立 NC_位号_脚号。
 用 submit_design 提交完整候选，每个硬件模块至少关联一个器件，逐脚填写网络并说明取值、假设和待测项。
-若收到 submission_issues，按独立电路检查反馈修订后完整重交。线性稳压输入电流按负载加地电流，公式写 Iin=负载数值 mA+地电流数值 mA，结果用 mA。
+若收到 submission_issues，按字段路径（数组下标从0开始）修订 rejected_design 并完整重交。保留正确连接，勿用改网名掩盖断线。草稿不是证据。线性稳压输入电流按负载加地电流，公式写 Iin=负载数值 mA+地电流数值 mA，结果用 mA。
 题面自定义 WIRE 焊线口按原脚序和信号接线，sources 留空，由宿主绑定几何与脚序。RS-485 差分线按收发器物理脚核对极性，不靠改网名修复。
 每件填 role、各脚 direction 和 library.evidence（history 中匹配记录的序号，从 1 开始）。sources 只引用本件已核对的手册网址与引脚页，或 catalog 中同件 reviewed.url 对应的 reviewed.page、pin_table.pin_page，section 填页码字符串。目录摘要不能当作手册。无证时填空数组并在 blockers.refs 列出该位号及原因。
 blockers 按 kind 分条填写：仅缺原厂手册填 manual，须实物验证填 bench 并在 bench 列出方法和判据，其他设计问题填 design。不得混写或用待实测掩盖已知错误。
-calculations 写明器件、条件、公式、数值、单位和依据，假设须明示。states 列工况和预期，bench 列实测方法与判据，两组分别覆盖全部需求 ID。未解决项写入 blockers，不伪称已实测。
+calculations 写明器件、条件、公式、数值、单位和依据，按输入、负载、器差及温度组合复算边界和裕量，假设须明示。states 列工况和预期，bench 列实测方法与判据，两组分别覆盖全部需求 ID。未解决项写入 blockers，不伪称已实测。
 禁止自行批准、虚构证据、修改需求或写工程。"""
 
 
@@ -258,6 +259,16 @@ def submission_tool(order_id, modules):
             design, memory, requirements, task.contract["sources"],
             wire_ports=task.circuit_report.setdefault("wire_ports", {})
         ) + list(task.circuit_report["issues"])
+        # New drafts can recover before sealing. Parent-bound revisions already
+        # run the independent pin audit after each attempted repair.
+        if "parent" not in task.contract:
+            degree = Counter(pin["net"] for part in design["parts"] for pin in part["pins"])
+            for part in design["parts"]:
+                for pin in part["pins"]:
+                    net = pin["net"]
+                    if net.startswith("NC_") != (degree[net] == 1):
+                        issue = "shared_nc" if net.startswith("NC_") else "dangling"
+                        task.submission_issues.append(f"circuit.{part['ref']}.{pin['number']}.{issue}")
         if task.board_stock is not None:
             for part in design["parts"]:
                 record = task.board_stock.get(part["lcsc_id"])
@@ -268,8 +279,6 @@ def submission_tool(order_id, modules):
                         issue = "stock_mismatch"
                 if issue:
                     task.submission_issues.append(f"circuit.{part['ref']}.{issue}")
-        if any(issue.startswith("circuit.") for issue in task.submission_issues):
-            task.rejected_design = design
         require(not task.submission_issues, "incomplete_submission")
         return submit(task, design, memory)
 
@@ -338,6 +347,8 @@ class DesignTask(RegisteredTask):
         if checks:
             self.contract["timing_checks"] = checks
             self.system += "\ntiming_checks 为约束试算。按所选器件核算时钟误差及执行延迟，严格上限不含等号，缺依据列待核。"
+        if any(edge["status"] == "deferred" for edge in report.get("edges", [])):
+            self.system += "\n依赖 deferred 表示前置产物仍待核实。按 assumptions 逐项取证和核算，未解决的列入设计阻塞项，不得视作已验证。"
 
     def requirement_aliases(self):
         # Revisions quote a parent with full IDs. Keep that vocabulary intact.
@@ -363,6 +374,8 @@ class DesignTask(RegisteredTask):
             if fn["name"] == "submit_design":
                 fn["description"] += "提交前核对 states 和 bench 各自覆盖全部需求短编号，每行不重复，允许跨行复用。"
                 params = fn["parameters"] = deepcopy(fn["parameters"])
+                # Ask for typed blockers on new drafts. Stored legacy packets remain readable.
+                params["properties"]["blockers"]["items"]["required"].append("kind")
                 for key in ("states", "bench"):
                     fields = params["properties"][key]["items"]["properties"]
                     fields["requirement_ids"] = dict(fields["requirement_ids"], items=dict(enum=list(short.values())))
@@ -393,8 +406,8 @@ class DesignTask(RegisteredTask):
                     if item.get("manual"):
                         stock[code]["catalog"] = item["manual"]
             context["stock"] = stock
-        if hasattr(self, "rejected_design"):
-            context.update(rejected_design=self.rejected_design, circuit_review=self.circuit_report)
+        if hasattr(self, "draft_feedback"):
+            context.update(self.draft_feedback)
         if history:
             context["design_progress"] = design_progress(history, self.hardware)
             records = {row["component"]["lcsc_id"]: row for row in history if "component" in row}
@@ -415,6 +428,10 @@ class DesignTask(RegisteredTask):
                 and request["model"] == self.model, "invalid_resume")
         old = json.loads(request["messages"][1]["content"])
         require(old["history"] == self.context(memory)["history"], "invalid_resume")
+        if "rejected_design" in old and "submission_issues" in old:
+            self.draft_feedback = {k: old[k] for k in (
+                "rejected_design", "submission_issues", "coverage_errors", "circuit_review"
+            ) if k in old}
         if "repeated_query" in old:
             previous = old["repeated_query"]["previous"]
             event = next((e for e in memory if compact(e) == previous), None)
@@ -429,6 +446,8 @@ class DesignTask(RegisteredTask):
 
     def execute(self, name, args, memory):
         self.check_current()
+        if name == "submit_design":
+            self.circuit_report = {}
         try:
             return super().execute(name, args, memory)
         except ValueError as exc:
@@ -436,6 +455,40 @@ class DesignTask(RegisteredTask):
                 self.submission_issues = schema_issues(self.registry.tools[name].inputs, args)
                 raise ValueError("incomplete_submission") from None
             raise
+
+    def submission_feedback(self, draft):
+        """Keep the model's original vocabulary separate from verified tool facts."""
+        if draft.get("work_order_id") != self.contract["work_order_id"] or (
+            draft.keys() - self.registry.tools["submit_design"].inputs["properties"].keys()
+        ):
+            return None
+        issues = list(self.submission_issues)
+        feedback = dict(submission_issues=issues, rejected_design=draft)
+        if self.circuit_report:
+            feedback["circuit_review"] = self.circuit_report
+            # Keep all field errors on disk. Group empty manual citations under
+            # the missing classification in the next request, never invent it.
+            unsourced = {p["ref"]: f"parts.{i}.sources" for i, p in enumerate(draft["parts"])
+                          if not p["sources"] and p["manufacturer"] != "CUSTOM"
+                          and f"parts.{i}.sources" in issues}
+            grouped = set()
+            for i, item in enumerate(draft["blockers"]):
+                if "kind" not in item and unsourced.keys() & set(item["refs"]):
+                    grouped.update(unsourced[ref] for ref in item["refs"] if ref in unsourced)
+                    issues.append(f"blockers.{i}.kind")
+            if grouped:
+                feedback["submission_issues"] = [k for k in issues if k not in grouped]
+            aliases = self.requirement_aliases()
+            short = {rid: code for code, rid in aliases.items()}
+            required = {r["id"] for r in self.contract["requirements"]}
+            for key in ("states", "bench"):
+                if key in issues:
+                    used = {aliases.get(k, k) for row in draft[key] for k in row["requirement_ids"]}
+                    feedback.setdefault("coverage_errors", {})[key] = dict(
+                        missing=sorted(short.get(k, k) for k in required - used),
+                        unknown=sorted(used - required))
+        self.draft_feedback = feedback
+        return feedback
 
     def check_result(self, value, memory):
         library = value.get("library", value)

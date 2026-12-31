@@ -83,6 +83,19 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(first,audit(self.folder,data,events,cache=self.root,dc=self.dc))
         self.assertEqual(self.repair()["calls"],0)
 
+    def test_unverified_plan_data_cannot_disappear_from_a_passing_draft(self):
+        from pcp_execution.risk import assess_design
+
+        self.initial(self.good)
+        data, _, events = read_candidate(self.folder, self.run_dir)
+        report = audit(self.folder, data, events, cache=self.root, dc=self.dc)
+        self.assertEqual(report["status"], "DESIGN_PASS")
+        report["pending_artifacts"] = [dict(prerequisite="io", status="deferred", basis="误差界待核")]
+        assess_design(self.good, report)
+        self.assertEqual(report["status"], "HOLD")
+        self.assertFalse(report["checks_passed"])
+        self.assertFalse(report["release"])
+
     def test_library_rated_passive_and_bench_followup_allow_design_only(self):
         top = next(p for p in self.good["parts"] if p["ref"] == "top")
         top.update(value="1kΩ", sources=[])

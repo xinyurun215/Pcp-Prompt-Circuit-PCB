@@ -61,6 +61,10 @@ def audit(folder, data, events, *, cache=None, dc=None, source_dir=None):
             "invalid_submission_schema")
     controller_mode = dc is not None and dc.get("schema") == controller.SCHEMA
     r = review(data, report=plan, cache=cache, dc=None if controller_mode else dc, **inputs)
+    # A sortable plan can still contain device data that the draft never verified.
+    pending = [e for e in plan["edges"] if e["status"] == "deferred"]
+    if pending:
+        r["pending_artifacts"] = pending
     parts = d["parts"]
     errors = r["errors"]
     coverage = {m: sorted(p["ref"] for p in parts if m in p["modules"]) for m in sorted(hardware)}

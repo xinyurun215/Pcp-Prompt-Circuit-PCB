@@ -110,7 +110,8 @@ def plan_text(draft):
             m = modules[key]
             lines.append(f"• {m['description']}  ({key})")
             for edge in m["dependencies"]:
-                lines.append(f"   依赖 {edge['module']} · {edge['basis']}")
+                label = "依赖（产物待核）" if edge["status"] == "deferred" else "依赖"
+                lines.append(f"   {label} {edge['module']} · {edge['basis']}")
     return lines
 
 

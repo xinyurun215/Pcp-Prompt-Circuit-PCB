@@ -132,6 +132,12 @@ class CircuitChecks(unittest.TestCase):
             lookups.append(response("lookup_eda_component", {"keyword": p["mpn"]}))
             records.append(dict(MATCH, component=dict(MATCH["component"], mpn=p["mpn"], lcsc_id=p["lcsc_id"]),
                                 pins=[dict(number=a["number"], name=a["name"], part="") for a in p["pins"]]))
+        # Give the input rail a second endpoint so the only fault is the sum.
+        bypass = deepcopy(cap)
+        bypass["ref"] = "C4"
+        bypass["pins"][0]["net"] = "v"
+        draft["parts"].append(bypass)
+        draft["blockers"][0]["refs"].append("C4")
         bad = response("submit_design", draft)
         calc["result"] = 50.02
         send = Mock(side_effect=lookups+[bad, response("submit_design", draft)])

@@ -18,13 +18,113 @@ def _rs485_peer(parts, positive, negative):
             return dict(ref=part["ref"], noninverting="6", inverting="7")
 
 
+def _wire_topology(part, signals, sources, parts):
+    """Prove supported supply and low-side LED endpoints in the submitted graph."""
+    if len(signals) != 2 or not parts:
+        return None
+    by_ref = {p["ref"]: p for p in parts}
+    if len(by_ref) != len(parts) or by_ref.get(part["ref"]) != part:
+        return None
+    nets = {signal: next(p["net"] for p in part["pins"] if p["number"] == str(i+1))
+            for i, signal in enumerate(signals)}
+    if len(set(nets.values())) != 2 or any(n.upper().startswith("NC_") for n in nets.values()):
+        return None
+
+    def endpoint(p, pin):
+        return dict(ref=p["ref"], number=pin["number"], name=pin["name"], net=pin["net"])
+
+    def supply(rail, ground):
+        if rail == ground or ground.upper() != "GND":
+            return
+        endpoints = []
+        for p in parts:
+            if p["ref"] == part["ref"] or not re.fullmatch(r"U\d+", p["ref"]):
+                continue
+            power = [pin for pin in p["pins"] if pin["net"] == rail
+                     and pin.get("direction") not in ("output", "input")
+                     and (pin["name"].upper() in ("VDD", "VCC", "VCC+", "VIN")
+                          or pin["name"].upper() == "IN" and pin.get("direction") == "power_in")]
+            returns = [pin for pin in p["pins"] if pin["net"] == ground
+                       and pin["name"].upper() in ("GND", "VSS", "VEE")]
+            if power and returns:
+                endpoints.extend([endpoint(p, power[0]), endpoint(p, returns[0])])
+        return endpoints or None
+
+    def resistor(a, b):
+        for p in parts:
+            if not re.fullmatch(r"R\d+", p["ref"]) or len(p["pins"]) != 2:
+                continue
+            value = re.match(r"\s*(\d+(?:\.\d+)?)", p.get("value", ""))
+            if value and float(value[1]) > 0 and {pin["net"] for pin in p["pins"]} == {a, b} and a != b:
+                return [endpoint(p, pin) for pin in p["pins"]]
+
+    proof = None
+    source_keys = []
+    if signals in (["BAT+", "GND"], ["VIN", "GND"]):
+        proof = supply(*[nets[s] for s in signals])
+        kind = "supply"
+    elif signals == ["LED+", "LED-"]:
+        rail, sink = nets["LED+"], nets["LED-"]
+        for source in parts:
+            if source["ref"] == part["ref"] or source.get("manufacturer") != "CUSTOM":
+                continue
+            # Resolve the input's numbered pads from its own public pin order.
+            rows = [(k, p.split("、")) for k, text in sources.items()
+                    for p in re.findall(rf"(?<![A-Za-z0-9_]){re.escape(source['ref'])}\s*[（(]([^）)]+)[）)]", text)]
+            if len(rows) != 1 or [s.strip() for s in rows[0][1]] not in (["VIN", "GND"], ["BAT+", "GND"]):
+                continue
+            sp = {p["number"]: p for p in source["pins"]}
+            if (len(source["pins"]) != 2 or set(sp) != {"1", "2"} or source.get("mpn") != "WIRE2"
+                    or source.get("package") != "WIRE2" or source.get("lcsc_id") != "C000000002"
+                    or any(p["name"] != n for n, p in sp.items()) or sp["1"]["net"] != rail):
+                continue
+            ground = sp["2"]["net"]
+            power = supply(rail, ground)
+            if not power or sink in (rail, ground):
+                continue
+            for q in parts:
+                qp = {p["name"].upper(): p for p in q["pins"]}
+                if not re.fullmatch(r"Q\d+", q["ref"]) or not {"D", "G", "S"} <= qp.keys():
+                    continue
+                drain, gate, sense = [qp[n]["net"] for n in ("D", "G", "S")]
+                sense_path = resistor(sense, ground)
+                if (drain != sink or len({rail, sink, gate, sense, ground}) != 5
+                        or any(n.upper().startswith("NC_") for n in (gate, sense)) or not sense_path):
+                    continue
+                for amp in parts:
+                    if not re.fullmatch(r"U\d+", amp["ref"]):
+                        continue
+                    ap = {p["name"].upper(): p for p in amp["pins"]}
+                    feedback = ap.get("VIN-", ap.get("IN-"))
+                    output = ap.get("OUT", ap.get("VOUT"))
+                    if not feedback or not output or feedback["net"] != sense:
+                        continue
+                    drive = [] if output["net"] == gate else resistor(output["net"], gate)
+                    if drive is None or output["net"] in (rail, sink, sense, ground):
+                        continue
+                    proof = (power + [endpoint(source, p) for p in source["pins"]]
+                             + [endpoint(q, qp[n]) for n in ("D", "G", "S")]
+                             + sense_path + [endpoint(amp, feedback), endpoint(amp, output)] + drive)
+                    source_keys = [rows[0][0]]
+                    break
+                if proof:
+                    break
+            if proof:
+                break
+        kind = "low_side_led"
+    if proof:
+        return dict(kind=kind, endpoints=proof, parts={
+            ref: fingerprint(by_ref[ref]) for ref in sorted({p["ref"] for p in proof})},
+                    sources={key: fingerprint(sources[key]) for key in source_keys})
+
+
 def wire_binding(part, record, sources, parts=()):
     """Resolve public-spec single-row WIRE pads from the approved source, never a blocker."""
     count = len(part["pins"])
     name = f"WIRE{count}"
     link = dict(uuid=name, name=name, libraryUuid="public-spec")
     identity = dict(manufacturer="CUSTOM", mpn=name, package=name, lcsc_id=f"C00000000{count}")
-    if (record.get("version") != "public-spec" or count < 2 or not re.fullmatch(r"J\d+", part["ref"])
+    if (record.get("state") != "matched" or record.get("version") != "public-spec" or count < 2 or not re.fullmatch(r"J\d+", part["ref"])
             or record.get("component") != dict(**identity, uuid=name, libraryUuid="public-spec",
                                                 symbol=link, footprint=link)
             or any(part[k] != v for k, v in identity.items())):
@@ -39,6 +139,7 @@ def wire_binding(part, record, sources, parts=()):
         return None
     key, signals = pinouts[0]
     signals = [s.strip().replace("−", "-") for s in signals]
+    topology_required = bool(parts) and signals in (["BAT+", "GND"], ["VIN", "GND"], ["LED+", "LED-"])
     # A pin table and its protocol declaration may be separate order sources.
     # Bind the exact connector reference, never a substring such as J8 in J80.
     differential = {"D+", "D-"} <= set(signals)
@@ -71,7 +172,7 @@ def wire_binding(part, record, sources, parts=()):
         expected = aliases.get(signal, signal).upper()
         if net != signal.upper() and not re.fullmatch(
                 rf"(?:{re.escape(ref)}_|UART_)?{re.escape(expected)}(?:_PAD|_DET|_\d+V)?", net):
-            if not differential or signal not in ("D+", "D-"):
+            if not topology_required and (not differential or signal not in ("D+", "D-")):
                 return None
             unnamed_pair = True
         pins[number] = dict(signal=signal, net=pin["net"])
@@ -79,6 +180,14 @@ def wire_binding(part, record, sources, parts=()):
         pads[number] = [round(x - .7, 8), -1.2, round(x + .7, 8), 1.2]
     binding = dict(sources={k: fingerprint(sources[k]) for k in (key, specs[0], *pair_sources)},
                    pins=pins, pads=pads, box=[pads["1"][0], -1.2, pads[str(count)][2], 1.2])
+    if topology_required:
+        topology = _wire_topology(part, signals, sources, parts)
+        if not topology:
+            return None
+        topology["parts"][part["ref"]] = fingerprint(part)
+        topology["connector_record"] = fingerprint(record)
+        binding["topology"] = topology
+        binding["sources"].update(topology["sources"])
     if differential:
         nets = {p["signal"]: p["net"] for p in pins.values()}
         pair = (nets["D+"], nets["D-"])

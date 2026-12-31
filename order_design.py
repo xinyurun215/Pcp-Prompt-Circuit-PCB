@@ -116,7 +116,9 @@ def approval_text(inputs, report):
                 + ", ".join(leaves[k]["key"] for k in m["requirement_ids"]),
                 m["description"],
             ]
-            lines += [f"依赖 {e['module']} · {e['basis']}" for e in m["dependencies"]]
+            for edge in m["dependencies"]:
+                label = "依赖（产物待核）" if edge["status"] == "deferred" else "依赖"
+                lines.append(f"{label} {edge['module']} · {edge['basis']}")
     return "\n".join(lines)
 
 

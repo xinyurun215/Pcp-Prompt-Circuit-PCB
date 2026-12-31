@@ -3,6 +3,7 @@ from collections import Counter
 from copy import deepcopy
 from graphlib import CycleError, TopologicalSorter
 
+from .deferred import supported_assumptions
 from pcp_requirements import review, structure
 from pcp_requirements.order import fingerprint, is_key, nonempty, stable_id, work_order
 
@@ -108,11 +109,20 @@ def valid_module(module):
             and all(is_key(port["id"]) for port in module["provides"])
             and rows_match(module["requires"], {"provider", "interface"}, optional=("signal", "active_level"))
             and all(is_key(port["provider"]) and is_key(port["interface"]) for port in module["requires"])
-            and rows_match(module["dependencies"], {"module", "status", "basis"})
-            and all(is_key(edge["module"]) and edge["status"] in ("confirmed", "unresolved")
-                    for edge in module["dependencies"])
+            and isinstance(module["dependencies"], list)
+            and all(valid_dependency(edge) for edge in module["dependencies"])
             and rows_match(module["acceptance"], {"given", "when", "then"}, required=True,
                            optional=("requirement_id",)))
+
+
+def valid_dependency(edge):
+    if (not isinstance(edge, dict) or not {"module", "status", "basis"} <= edge.keys()
+            or not is_key(edge["module"]) or not nonempty(edge["basis"])):
+        return False
+    if edge["status"] == "deferred":
+        return (set(edge) == {"module", "status", "basis", "assumptions"}
+                and supported_assumptions(edge["module"], edge["basis"], edge["assumptions"]))
+    return set(edge) == {"module", "status", "basis"} and edge["status"] in ("confirmed", "unresolved")
 
 
 def report_duplicates(values, code, module_id, blockers):
@@ -181,7 +191,9 @@ def validate_modules(modules, leaves, blockers):
                                  "prerequisite": prerequisite, "basis": dependency["basis"]})
             edges.append({"prerequisite": prerequisite, "dependent": key,
                           "status": dependency["status"], "basis": dependency["basis"],
-                          "interfaces": interfaces_by_provider.get(prerequisite, [])})
+                          "interfaces": interfaces_by_provider.get(prerequisite, []),
+                          **({"assumptions": deepcopy(dependency["assumptions"])}
+                             if dependency["status"] == "deferred" else {})})
 
     for identity in sorted({identity for identity, stated in leaves.items() if stated} - covered):
         blockers.append({"code": "uncovered_requirement", "requirement_id": identity})
@@ -193,7 +205,7 @@ def dependency_batches(modules, edges, blockers):
     for module_id in modules:
         graph.add(module_id)
     for edge in edges:
-        if edge["status"] == "confirmed":
+        if edge["status"] in ("confirmed", "deferred"):
             graph.add(edge["dependent"], edge["prerequisite"])
     try:
         graph.prepare()
