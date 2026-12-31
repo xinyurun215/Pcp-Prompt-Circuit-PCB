@@ -14,7 +14,7 @@ from .layout import Board
 from .board_profile import BoardProfile
 from .pin_review import require
 from .placement_review import review
-from .registry import OBJECT, RegisteredTask, Registry, Tool, obj
+from .registry import OBJECT, RegisteredTask, Registry, Tool, Validator, obj
 from .schematic_review import freeze
 
 
@@ -158,7 +158,7 @@ class LayoutTask(RegisteredTask):
             inspection.update(slot_widths_mm=obj(**{k:dict(type="number") for k in findings["shell_slots_mm"]}),
                               movable_fix=dict(type="boolean"), slot_match=dict(type="boolean"))
         self.registry = Registry(
-            Tool("search_layouts", "自定各模块中心（mm），提交不同分区方案及理由。固定器件不移动。全部失败时根据原因换分区重试。",
+            Tool("search_layouts", "自定各模块中心（mm），提交不同分区方案。reason 只填在 plans 同级。固定器件不移动。全部失败时根据原因换分区重试。",
                  obj(plans=dict(type="array", minItems=2, uniqueItems=True, items=zones), reason=TEXT),
                  OBJECT, search, "placement_review", lambda t,m:not available(m), "Board.search"),
             Tool("refine_layout", "parent填已有候选编号。依次试各位号四向移动与旋转，只保留成本下降的调整。"
@@ -174,6 +174,17 @@ class LayoutTask(RegisteredTask):
                      engineering=dict(enum=["HOLD","PASS"]), reason=TEXT, next_action=TEXT),
                  OBJECT, submit, "placement_review", lambda t,m:bool(available(m)) and (not findings or inspected(m)), "verified placement",
                  terminal=("candidate_submitted",)))
+
+    def argument_feedback(self, name, args):
+        plans = args.get("plans")
+        if name != "search_layouts" or not isinstance(plans, list) or "reason" in self.board.modules.values():
+            return
+        if not all(isinstance(p, dict) and ("reason" not in p or isinstance(p["reason"], str)) for p in plans):
+            return
+        # Check that this is the only defect. The caller must resubmit a valid proposal.
+        zones = [{k:v for k,v in p.items() if k != "reason"} for p in plans]
+        if zones != plans and Validator(self.registry.tools[name].inputs).is_valid(dict(args, plans=zones)):
+            return "search_layouts 的 plans 各项只填模块坐标。删除分区内的 reason，仅保留顶层 reason，重新提交。"
 
     def budget_tools(self, tools, remaining):
         # Reserve the required baseline inspection before the final submission.

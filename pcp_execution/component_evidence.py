@@ -10,7 +10,9 @@ from .registry import Registry, Validator
 
 def verify_components(parts, report, cache, evidence):
     records = report["component_evidence"] = {}
-    dynamic = {p["ref"]: p for p in parts if "lcsc_id" in p}
+    # Public wire pads have no vendor record. The plan-bound audit checks
+    # their source, ordered pins and geometry independently.
+    dynamic = {p["ref"]: p for p in parts if "lcsc_id" in p and p.get("manufacturer") != "CUSTOM"}
     errors = report["errors"]
     if evidence is not None:
         report["evidence_sha256"] = fingerprint(evidence)

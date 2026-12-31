@@ -9,6 +9,7 @@ from pathlib import Path
 from pcp_planning.__main__ import read_json, unique_fields, reject_constant
 from pcp_requirements.order import fingerprint
 from .agent_runtime import store
+from .circuit_review import inspect_circuit
 from .design import (DesignTask, compact, design_progress, identity, load_plan, read_history,
                      reference_issues, run_design, schema_issues, submission_schema)
 from .eda_library import LABEL
@@ -29,6 +30,12 @@ def read_candidate(folder, run):
     require(last["tool"] == "submit_design" and last["args"] == read_json(run / "design.json")
             and last["result"]["design"] == fingerprint(last["args"]), "candidate_mismatch")
     return data, summary, events
+
+
+def audit_submission(folder, run):
+    """Reopen a sealed design and independently recheck its plan and evidence."""
+    data, _, events = read_candidate(folder, run)
+    return audit(folder, data, events)
 
 
 def wiring(design):
@@ -62,7 +69,13 @@ def audit(folder, data, events, *, cache=None, dc=None, source_dir=None):
         if not refs:
             errors.append("missing module " + module)
     requirements = {n["id"]: n for n in inputs["requirements"]["nodes"] if n["kind"] == "requirement"}
-    r["submission_issues"] = missing or reference_issues(d, events, requirements)
+    r["wire_ports"] = {}
+    r["submission_issues"] = missing or reference_issues(
+        d, events, requirements, {k: v["text"] for k, v in inputs["order"]["sources"].items()},
+        wire_ports=r["wire_ports"])
+    r["circuit"] = inspect_circuit(d, {k: v["statement"] for k, v in requirements.items()})
+    errors.extend(issue for issue in r["submission_issues"] if issue.startswith("circuit."))
+    errors.extend(r["circuit"]["issues"])
     r["requirement_modules"] = {
         key: sorted(m["id"] for m in plan["modules"]
                     if key in m["requirement_ids"] and coverage.get(m["id"]))

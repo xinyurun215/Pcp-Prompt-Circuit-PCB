@@ -69,6 +69,41 @@ class LayoutAgentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "argument_mismatch"):
             self.call("search_layouts", plans=self.plans[:1]*2, reason="duplicate")
 
+    def test_nested_reason_can_be_corrected_without_a_phantom_candidate(self):
+        task = LayoutTask(Board(), {}, {})
+        invalid = response("search_layouts", dict(plans=[dict(p, reason="zone") for p in self.plans],
+                                                  reason="compare"))
+        send = Mock(side_effect=[
+            invalid,
+            response("search_layouts", dict(plans=self.plans, reason="compare")),
+            response("submit_layout", dict(candidate="0", engineering="HOLD", reason="best", next_action="review")),
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)/"run"
+            result = run(task, send, out, budget=3, mode="fixture")
+            self.assertEqual((result["status"], result["calls"]), ("candidate_submitted", 3))
+            self.assertEqual(json.loads((out/"01/response.json").read_bytes()), invalid)
+            events, status = restore(task, out)
+            self.assertEqual((len(events), status), (2, "candidate_submitted"))
+            self.assertEqual(events[0]["args"]["plans"], self.plans)
+            (out/"02/evidence.json").unlink()
+            with self.assertRaisesRegex(ValueError, "invalid_history"):
+                restore(task, out)
+        contexts = [json.loads(c.args[0]["messages"][1]["content"]) for c in send.call_args_list]
+        self.assertEqual([c["remaining_calls"] for c in contexts], [3, 2, 1])
+        self.assertIn("reason", contexts[1]["tool_feedback"])
+        self.assertNotIn("history", contexts[1])
+        self.assertNotIn("tool_feedback", contexts[2])
+
+    def test_reason_does_not_hide_invalid_coordinates_or_writes(self):
+        for extra in (dict(logic=dict(x=41, y=1)), dict(write_pcb=True)):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+                plans = [dict(self.plans[0], reason="zone", **extra), self.plans[1]]
+                send = Mock(side_effect=[response("search_layouts", dict(plans=plans, reason="why"))])
+                result = run(self.task, send, Path(tmp)/"run", budget=4, mode="fixture")
+                self.assertEqual((result["stop_reason"], result["calls"], result["evidence"]),
+                                 ("argument_mismatch", 1, []))
+
     def test_timeout_counts_and_last_request_is_reserved_for_submission(self):
         task = LayoutTask(Board(), {}, {})
         send = Mock(side_effect=[

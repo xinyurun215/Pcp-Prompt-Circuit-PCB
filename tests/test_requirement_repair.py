@@ -181,7 +181,9 @@ class Correction(unittest.TestCase):
         self.assertEqual(result["requirement_repairs"][0]["patch"]["rows"][0]["sources"][0]["start"], 2)
 
     def test_missing_review_evidence_does_not_release(self):
-        report, result = self.assess(dict(checked=self.review["checked"], findings=[]))
+        incomplete = dict(checked=self.review["checked"], findings=[])
+        report, result = self.assess(incomplete, incomplete)
+        self.assertEqual(self.chat.request_json.call_count, 2)
         self.assertFalse(report["handoff"]["ready"])
         self.assertEqual(result["error"], "incomplete_review")
 

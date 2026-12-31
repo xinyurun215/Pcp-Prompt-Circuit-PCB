@@ -65,12 +65,14 @@ def plan_text(draft):
         stage = "需求复核" if draft["stage"]=="review" else "模块规划"
         labels = {"invalid_resource":"资源提供方、用途或供电声明无效。",
                   "invalid_runtime":"固件需要唯一的硬件运行平台。","invalid_io":"硬件输入输出方向不完整。","invalid_link":"连接端点或关系类型无效。","invalid_decision":"工程建议缺少依据或引用无效。",
-                  "plan_candidate_shape":"模块、工程建议或连接记录不完整。","incomplete_review":"复核未覆盖全部需求。"}
+                  "plan_candidate_shape":"模块、工程建议或连接记录不完整。","incomplete_review":"复核证据缺失、格式不符或版本不一致。"}
         return [stage + "未完成。",labels.get(draft["error"],draft["error"])]
     if draft.get("findings"):
         stop = draft.get("repair_stop")
         reasons = {"budget_reserved":"剩余额度已留给复核、规划和提交。",
-                   "repeated_findings":"同一组条目连续修订后仍有问题。",
+                   "repeated_findings":"同一需求修订后仍有相同异议，已停止重复改写。",
+                   "clarification_required":"请集中确认下列未决问题，程序不会代选。",
+                   "timing_infeasible":"给定误差下没有可行的动作窗口。",
                    "no_progress":"连续修订未产生新版本。"}
         lines = ["需补充或修正，暂不排序。"]
         if stop:

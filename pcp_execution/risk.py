@@ -78,6 +78,8 @@ def assess_design(design, report):
     for part in design["parts"]:
         ref = part["ref"]
         method = "manual" if ref in report["matched"] else "pending"
+        if ref in report.get("wire_ports", {}) and ref in report["library_checked"]:
+            method = "public_spec"
         entry = report.get("catalog", {}).get(ref, {})
         if any(c["field"] == "pin_table" for c in entry.get("conflicts", [])):
             errors.append(ref + " catalog pin table mismatch")

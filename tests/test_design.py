@@ -16,7 +16,7 @@ from order_design import prepare, save_approved, approval_text
 import order_window as ui
 from pcp_execution.agent_runtime import store
 from pcp_execution import codex_design as codex
-from pcp_execution.design import generate, load_plan
+from pcp_execution.design import generate, load_plan, read_history
 from pcp_execution.review import review
 from pcp_planning.__main__ import read_json
 from pcp_requirements.order import stable_id
@@ -359,7 +359,8 @@ class DesignTests(unittest.TestCase):
         batch["choices"][0]["message"]["tool_calls"].extend(
             by_id["choices"][0]["message"]["tool_calls"])
         self.play([batch], budget=1)
-        self.assertEqual(read_json(self.out/"01/metrics.json")["not_executed"], [])
+        skipped, = read_json(self.out/"01/metrics.json")["not_executed"]
+        self.assertEqual(skipped["reason"], "duplicate")
         self.assertEqual(read_json(self.out/"01/evidence.json")["args"], {"keyword":"c123"})
         src, self.out = self.out, self.root/"resumed"
         filtered = response("lookup_eda_component", dict(properties=dict(lcsc_id="C123", mpn="X-1")))
@@ -422,19 +423,18 @@ class DesignTests(unittest.TestCase):
         self.assertEqual((advanced["last_new_match_at"], advanced["without_new_match"]), (5, 0))
         self.assertNotEqual(stalled["guidance"], advanced["guidance"])
 
-    def test_resume_after_reset_restores_suggestions_only_until_next_result(self):
+    def test_resume_after_reset_restores_every_batch_result(self):
         batch = deepcopy(LOOKUP)
         other = response("lookup_eda_component", {"keyword": "Y"})
         batch["choices"][0]["message"]["tool_calls"].extend(other["choices"][0]["message"]["tool_calls"])
         self.play([batch, ConnectionResetError()])
         src, self.out = self.out, self.root / "resumed"
-        result = self.play([other, response("submit_design", BOARD)], resume=src)
-        first, second = [json.loads(c.args[0]["messages"][1]["content"]) for c in self.send.call_args_list]
-        self.assertEqual(first["not_executed"], [dict(tool="lookup_eda_component", args={"keyword": "Y"})])
-        self.assertEqual(len(first["history"]), 1)
+        result = self.play([response("submit_design", BOARD)], resume=src)
+        first = json.loads(self.send.call_args.args[0]["messages"][1]["content"])
+        self.assertNotIn("not_executed", first)
+        self.assertEqual(len(first["history"]), 2)
         self.assertEqual(first["design_progress"]["matched_mpn_by_id"], {"C123": "X-1"})
-        self.assertNotIn("not_executed", second)
-        self.assertEqual((result["reused"], result["tool_calls"], self.lookup.call_count), (1, 2, 2))
+        self.assertEqual((result["reused"], result["tool_calls"], self.lookup.call_count), (2, 1, 2))
 
     def test_resume_timeout_restores_recall_and_rejects_modified_request(self):
         self.play([LOOKUP, LOOKUP, TimeoutError()])
@@ -534,22 +534,84 @@ class DesignTests(unittest.TestCase):
 
     LOGIN = CompletedProcess([], 0, b"", b"Logged in using ChatGPT\n")
 
-    def test_read_batch_one_decision_per_round(self):
+    def test_read_batch_keeps_each_fact_and_charges_one_request(self):
         batch = deepcopy(LOOKUP)
         calls = batch["choices"][0]["message"]["tool_calls"]
         for keyword in ("Y", "Z", "W"):
             msg = response("lookup_eda_component", {"keyword":keyword})["choices"][0]["message"]
             calls.extend(msg["tool_calls"])
         original = json.dumps(batch,indent=2).encode()
-        result = self.play([original,original,response("submit_design",BOARD)])
+        result = self.play([original,original,response("submit_design",BOARD)], budget=3)
         self.assertEqual(result["status"],"candidate_submitted")
-        self.assertEqual(result["tool_calls"],3)
-        self.assertEqual([c.args[1]["keyword"] for c in self.lookup.call_args_list],["X-1","Y"])
+        self.assertEqual((result["tool_calls"], result["calls"]), (5, 3))
+        self.assertEqual([c.args[1]["keyword"] for c in self.lookup.call_args_list],["X-1","Y","Z","W"])
         self.assertEqual((self.out/"01/response.json").read_bytes(),original)
-        self.assertEqual(read_json(self.out/"02/metrics.json")["selected_index"],1)
+        self.assertEqual(len(read_json(self.out/"02/metrics.json")["not_executed"]), 4)
         context = json.loads(self.send.call_args_list[1].args[0]["messages"][1]["content"])
-        self.assertEqual(len(context["history"]),1)
-        self.assertEqual([row["args"]["keyword"] for row in context["not_executed"]],["Y","Z","W"])
+        self.assertEqual((len(context["history"]), context["remaining_calls"]), (4, 2))
+        events = read_history(self.folder, self.out)[1]
+        self.assertEqual([e["id"] for e in events], result["evidence"])
+        (self.out/"06").mkdir()
+        (self.out/"04/evidence.json").rename(self.out/"06/evidence.json")
+        with self.assertRaisesRegex(ValueError, "invalid_history"):
+            read_history(self.folder, self.out)
+
+    def test_batch_failure_preserves_prefix_and_explains_skips(self):
+        batch = deepcopy(LOOKUP)
+        for keyword in ("Y", "Z"):
+            other = response("lookup_eda_component", dict(keyword=keyword))
+            batch["choices"][0]["message"]["tool_calls"].extend(other["choices"][0]["message"]["tool_calls"])
+        self.lookup.side_effect = [MATCH, TimeoutError()]
+        result = self.play([batch], budget=2)
+        self.assertEqual((result["stop_reason"], result["calls"], result["tool_calls"]), ("TimeoutError", 1, 2))
+        metrics = read_json(self.out/"01/metrics.json")
+        self.assertEqual(metrics["failed_index"], 1)
+        self.assertEqual(metrics["not_executed"], [dict(index=2, reason="previous_error")])
+        self.assertEqual(len(read_history(self.folder, self.out)[1]), 1)
+        src, self.out = self.out, self.root/"continued"
+        result = self.play([response("submit_design", BOARD)], resume=src, budget=2)
+        self.assertEqual((result["status"], result["reused"], result["prior_calls"]), ("candidate_submitted", 1, 1))
+
+    def test_resume_batch_counts_requests_not_evidence_and_preserves_candidates(self):
+        batch = deepcopy(LOOKUP)
+        for keyword in ("Y", "Z"):
+            other = response("lookup_eda_component", dict(keyword=keyword))
+            batch["choices"][0]["message"]["tool_calls"].extend(other["choices"][0]["message"]["tool_calls"])
+        self.lookup.return_value = dict(state="ambiguous", version="test", reason="multiple",
+                                        candidates=[MATCH["component"]], truncated=False)
+        self.play([batch, TimeoutError()], budget=3)
+        src, self.out = self.out, self.root/"continued"
+        self.lookup.return_value = MATCH
+        result = self.play([response("lookup_eda_component", dict(keyword="Q"))], resume=src, budget=3)
+        ctx = json.loads(self.send.call_args.args[0]["messages"][1]["content"])
+        self.assertEqual((result["prior_calls"], result["reused"], ctx["remaining_calls"]), (2, 3, 1))
+        self.assertEqual([row["candidates"] for row in ctx["history"]], [[PART]] * 3)
+        self.assertEqual(len(read_history(self.folder, self.out)[1]), 4)
+        (src/"01/response.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "invalid_history"):
+            read_history(self.folder, src)
+
+    def test_circuit_rejection_retries_within_budget_and_is_not_evidence(self):
+        issues = ["circuit.open_input"]
+        submit = response("submit_design", BOARD)
+        with patch("pcp_execution.design.reference_issues", side_effect=[issues, []]):
+            result = self.play([LOOKUP, submit, submit], budget=3)
+        self.assertEqual((result["status"], result["calls"]), ("candidate_submitted", 3))
+        ctx = json.loads(self.send.call_args.args[0]["messages"][1]["content"])
+        self.assertEqual((ctx["submission_issues"], ctx["remaining_calls"]), (issues, 1))
+        self.assertEqual(len(read_history(self.folder, self.out)[1]), 2)
+        metrics = self.out/"02/metrics.json"
+        self.assertEqual(read_json(metrics)["error"], "incomplete_submission")
+        metrics.write_text("{}")
+        with self.assertRaisesRegex(ValueError, "invalid_history"):
+            read_history(self.folder, self.out)
+
+    def test_circuit_rejection_cannot_extend_budget(self):
+        with patch("pcp_execution.design.reference_issues", return_value=["circuit.open_input"]):
+            result = self.play([LOOKUP, response("submit_design", BOARD)], budget=2)
+        self.assertEqual((result["stop_reason"], result["calls"]), ("incomplete_submission", 2))
+        self.assertFalse((self.out/"design.json").exists())
+        self.assertEqual(len(read_history(self.folder, self.out, rejected_submission=True)[1]), 1)
 
     def test_duplicate_reads_use_one_lookup_and_submit_stays_separate(self):
         batch = deepcopy(LOOKUP)
@@ -561,6 +623,8 @@ class DesignTests(unittest.TestCase):
         )
         result = self.play([batch,mixed])
         self.assertEqual(result["stop_reason"],"require_single_tool")
+        self.assertEqual([row["reason"] for row in read_json(self.out/"02/metrics.json")["not_executed"]],
+                         ["invalid_batch"] * 3)
         self.lookup.assert_called_once()
         self.assertFalse((self.out/"design.json").exists())
 

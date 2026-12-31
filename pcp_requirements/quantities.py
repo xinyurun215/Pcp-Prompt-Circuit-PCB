@@ -5,6 +5,9 @@ DIGITS = str.maketrans("零〇一二两三四五六七八九点","001223456789."
 NUMBER = r"[-−]?\d+(?:\.\d+)?"
 UNIT = r"(?:[munpkMµμ]?(?:Hz|V|A|F|W|Ω|s)|秒|毫秒|分钟|小时|位|%|℃|°C|mm|cm|[µμ]m)(?![a-zA-Z])"
 START = r"(?<![A-Za-z0-9.零〇一二两三四五六七八九十百千万亿点])"
+# Do not restart inside a hyphenated identifier before 位 (e.g. 位时序).
+# A blanket ban after a dash would also hide real endpoints such as 3V-5V.
+START += rf"(?!(?<=[A-Za-z][-‐‑‒–—−－]){NUMBER}\s*位)"
 QUANTITY = re.compile(START + rf"({NUMBER}|[零〇一二两三四五六七八九十百千]+(?:点[零〇一二三四五六七八九]+)?)\s*({UNIT})")
 PAIR = re.compile(START + rf"({NUMBER})\s*({UNIT})?\s*([×~～至])\s*({NUMBER})\s*({UNIT})")
 BRACKETS = re.compile(rf"([\[(（])\s*({NUMBER})\s*({UNIT})?\s*[,，]\s*({NUMBER})\s*({UNIT})?\s*([\])）])\s*({UNIT})?")

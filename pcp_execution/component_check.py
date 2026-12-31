@@ -8,12 +8,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .documents import Documents, maker, ordering_row
-from .eda_library import PROPERTIES, OUTPUT, library_tool
+from .eda_library import IDENTITY, OUTPUT, library_tool
 from .ordering import ordering
 from .pin_review import norm, require
 from .registry import Registry, Tool, obj, OBJECT, STRINGS
 
-INPUT = obj(**PROPERTIES["properties"])
+INPUT = obj(**IDENTITY)
 FIELDS = ("manufacturer", "mpn", "package", "pins")
 STATUS = dict(enum=["matched", "unverified", "mismatch"])
 REPORT = obj(
